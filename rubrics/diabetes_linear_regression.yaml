@@ -1,0 +1,66 @@
+# Default rubric for the diabetes linear-regression assignment.
+# Upload a copy (or a different YAML) from the frontend to grade any other notebook use case.
+
+name: Diabetes Linear Regression
+description: Hidden correctness checks for the sklearn diabetes notebook assignment.
+pass_percentage: 70
+timeout_seconds: 120
+
+graph_tests:
+  enabled: true
+  max_points: 20
+  pass_threshold: 0.45
+# If enabled is false (or max_points is 0), hidden tests are auto-scaled to 100 total.
+
+hidden_tests:
+  - name: Dataset shape
+    points: 8
+    expression: "tuple(df.shape) == (442, 11)"
+
+  - name: Target column
+    points: 4
+    expression: "'target' in df.columns and len(X.columns) == 10"
+
+  - name: No missing values
+    points: 4
+    expression: "int(df.isna().sum().sum()) == 0"
+
+  - name: Feature and target sizes
+    points: 4
+    expression: "len(X) == 442 and len(y) == 442"
+
+  - name: Requested 80/20 split
+    points: 8
+    expression: "len(X_train) == 353 and len(X_test) == 89"
+
+  - name: Reproducible split
+    points: 5
+    expression: "list(X_test.index[:8]) == [287, 211, 72, 321, 73, 418, 367, 354]"
+
+  - name: Linear regression model
+    points: 8
+    expression: "model.__class__.__name__ == 'LinearRegression' and hasattr(model, 'coef_')"
+
+  - name: Prediction shape
+    points: 5
+    expression: "len(y_pred) == len(y_test) and len(y_pred) == 89"
+
+  - name: Correct MAE
+    points: 7
+    expression: "abs(float(mae) - float(mean_absolute_error(y_test, y_pred))) < 1e-8"
+
+  - name: Correct MSE
+    points: 7
+    expression: "abs(float(mse) - float(mean_squared_error(y_test, y_pred))) < 1e-8"
+
+  - name: Correct RMSE
+    points: 8
+    expression: "abs(float(rmse) - float(mean_squared_error(y_test, y_pred) ** 0.5)) < 1e-8"
+
+  - name: Correct R-squared
+    points: 7
+    expression: "abs(float(r2) - float(r2_score(y_test, y_pred))) < 1e-8"
+
+  - name: Coefficient interpretation data
+    points: 5
+    expression: "len(model.coef_) == 10 and min(model.coef_) < 0 < max(model.coef_)"
