@@ -32,7 +32,7 @@
               <span id="eyebrow-text">Assessment run</span>
             </p>
             <h1 id="page-heading">Grade notebook submissions</h1>
-            <p id="page-subheading">Upload a reference, candidate notebooks, and a YAML rubric to run automated checks.</p>
+            <p id="page-subheading">Upload a reference, candidate notebooks or .py scripts, and a YAML rubric to run automated checks.</p>
           </div>
           <div class="run-metadata" id="run-metadata" hidden>
             <div><span>Run date</span><strong id="meta-date"></strong></div>
@@ -51,7 +51,7 @@
               <div class="section-heading">
                 <div>
                   <h2>Reference</h2>
-                  <p>Executed answer notebook</p>
+                  <p>Executed answer notebook or .py script</p>
                 </div>
                 <button class="icon-button clear-btn" type="button" title="Clear reference" hidden>
                   <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>
@@ -62,12 +62,12 @@
                   <svg xmlns="http://www.w3.org/2000/svg" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/></svg>
                 </span>
                 <span>
-                  <strong>Choose a notebook</strong>
-                  <small>.ipynb files only</small>
+                  <strong>Choose a file</strong>
+                  <small>.ipynb or .py</small>
                 </span>
                 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2c0-1.1.9-2 2-2h2z"/><path d="M14 15h.01"/><path d="M2 11.5V5a2 2 0 0 1 2-2h7.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v2"/></svg>
               </button>
-              <input type="file" accept=".ipynb" hidden />
+              <input type="file" accept=".ipynb,.py" hidden />
               <div class="file-summary" hidden>
                 <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/></svg>
                 <span class="file-name"></span>
@@ -90,12 +90,12 @@
                   <svg xmlns="http://www.w3.org/2000/svg" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/></svg>
                 </span>
                 <span>
-                  <strong>Choose notebooks</strong>
-                  <small>.ipynb files only</small>
+                  <strong>Choose files</strong>
+                  <small>.ipynb or .py</small>
                 </span>
                 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2c0-1.1.9-2 2-2h2z"/><path d="M14 15h.01"/><path d="M2 11.5V5a2 2 0 0 1 2-2h7.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v2"/></svg>
               </button>
-              <input type="file" accept=".ipynb" multiple hidden />
+              <input type="file" accept=".ipynb,.py" multiple hidden />
               <div class="file-summary" hidden>
                 <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/></svg>
                 <span class="file-name"></span>
@@ -149,7 +149,7 @@
                 <svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/></svg>
               </div>
               <h2>Results will appear here</h2>
-              <p>Add notebooks and a YAML rubric, then start grading.</p>
+              <p>Add .ipynb or .py files and a YAML rubric, then start grading.</p>
             </div>
             <div class="error-banner" id="error-banner" hidden></div>
             <div class="progress-state" id="progress-state" hidden>

@@ -6,7 +6,6 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-import nbformat
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,7 +21,7 @@ from .rubric_loader import (
     prepare_rubric_for_reference,
     rubric_public_summary,
 )
-from .testbook_grader import grade_with_testbook
+from .testbook_grader import grade_with_testbook, is_supported_submission, load_reference_notebook
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -140,6 +139,7 @@ def summarize(details, execution_errors, pass_percentage):
                 "Failed Items": 0,
                 "Failure Reasons": [],
                 "Error Cells": [],
+                "Reference Solution": "",
             },
         )
         item["Score"] += row["Score"]
@@ -148,6 +148,9 @@ def summarize(details, execution_errors, pass_percentage):
             item["Failed Items"] += 1
             item["Failure Reasons"].append(f"{row['Question']}: {row.get('Details', row['Status'])}")
             item["Error Cells"].append(row["Question"])
+            # Keep the first non-empty reference solution (first failing cell)
+            if not item["Reference Solution"] and row.get("Reference Solution"):
+                item["Reference Solution"] = row["Reference Solution"]
 
     summary = []
     for candidate, item in grouped.items():
@@ -164,8 +167,10 @@ def summarize(details, execution_errors, pass_percentage):
     return sorted(summary, key=lambda row: row["Candidate"].lower())
 
 
-def execute_job(job_id, reference_bytes, candidate_payloads, rubric):
-    reference_nb = nbformat.reads(reference_bytes.decode("utf-8"), as_version=4)
+def execute_job(job_id, reference_name, reference_bytes, candidate_payloads, rubric):
+    reference_nb = load_reference_notebook(
+        reference_bytes, reference_name, timeout_seconds=rubric["timeout_seconds"]
+    )
     reference_has_plots = any(output_images(cell) for cell in code_cells(reference_nb))
     active_rubric = prepare_rubric_for_reference(rubric, reference_has_plots)
     graph_config = active_rubric["graph_tests"]
@@ -176,13 +181,22 @@ def execute_job(job_id, reference_bytes, candidate_payloads, rubric):
         jobs[job_id]["rubric"] = rubric_public_summary(active_rubric)
 
     for index, (name, content) in enumerate(candidate_payloads, start=1):
-        rows, executed_nb, error = grade_with_testbook(content, name, rubric=active_rubric)
+        rows, executed_nb, error = grade_with_testbook(
+            content, name, rubric=active_rubric, reference_nb=reference_nb
+        )
+        # Ensure every detail row has the export column
+        for row in rows:
+            row.setdefault("Reference Solution", "")
         details.extend(rows)
         if executed_nb is not None:
-            details.extend(graph_rows(reference_nb, executed_nb, name, graph_config))
+            graph_detail_rows = graph_rows(reference_nb, executed_nb, name, graph_config)
+            for row in graph_detail_rows:
+                row.setdefault("Reference Solution", "")
+            details.extend(graph_detail_rows)
         else:
             execution_errors[name] = error
             if graph_config.get("enabled", True) and float(graph_config.get("max_points", 0)) > 0:
+                # Skip graph scoring when notebook did not finish executing
                 details.append(
                     {
                         "Candidate": name,
@@ -191,7 +205,11 @@ def execute_job(job_id, reference_bytes, candidate_payloads, rubric):
                         "Score": 0.0,
                         "Max Score": float(graph_config.get("max_points", 20)),
                         "Status": "Execution Error",
-                        "Details": error or "Notebook execution failed",
+                        "Details": "Skipped — notebook stopped on a cell error before graph checks.",
+                        "Reference Solution": next(
+                            (r.get("Reference Solution") or "" for r in rows if r.get("Reference Solution")),
+                            "",
+                        ),
                     }
                 )
         with jobs_lock:
@@ -207,9 +225,9 @@ def execute_job(job_id, reference_bytes, candidate_payloads, rubric):
         )
 
 
-def run_job(job_id, reference_bytes, candidate_payloads, rubric):
+def run_job(job_id, reference_name, reference_bytes, candidate_payloads, rubric):
     try:
-        execute_job(job_id, reference_bytes, candidate_payloads, rubric)
+        execute_job(job_id, reference_name, reference_bytes, candidate_payloads, rubric)
     except Exception as exc:
         with jobs_lock:
             jobs[job_id].update(
@@ -264,8 +282,10 @@ async def create_job(
     candidates: list[UploadFile] = File(...),
     rubric: UploadFile = File(...),
 ):
-    if not reference.filename.endswith(".ipynb") or any(not f.filename.endswith(".ipynb") for f in candidates):
-        raise HTTPException(status_code=400, detail="Only .ipynb files are supported for notebooks")
+    if not is_supported_submission(reference.filename or ""):
+        raise HTTPException(status_code=400, detail="Reference must be a .ipynb or .py file")
+    if any(not is_supported_submission(f.filename or "") for f in candidates):
+        raise HTTPException(status_code=400, detail="Candidates must be .ipynb or .py files")
     if not rubric.filename or not rubric.filename.lower().endswith((".yaml", ".yml")):
         raise HTTPException(status_code=400, detail="A .yaml / .yml rubric upload is required")
 
@@ -292,7 +312,7 @@ async def create_job(
         }
     threading.Thread(
         target=run_job,
-        args=(job_id, reference_bytes, candidate_payloads, active_rubric),
+        args=(job_id, reference.filename, reference_bytes, candidate_payloads, active_rubric),
         daemon=True,
     ).start()
     return jobs[job_id]

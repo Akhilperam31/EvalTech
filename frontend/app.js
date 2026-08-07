@@ -61,9 +61,35 @@
 
   const toCsv = (rows) => {
     if (!rows.length) return "";
-    const headers = Object.keys(rows[0]);
+    const headers = Array.from(
+      rows.reduce((set, row) => {
+        Object.keys(row || {}).forEach((key) => set.add(key));
+        return set;
+      }, new Set())
+    );
+    // Keep Reference Solution near the end for readability in Excel
+    const preferred = [
+      "Candidate",
+      "Score",
+      "Maximum",
+      "Percentage",
+      "Final Verdict",
+      "Failed Items",
+      "Failure Reasons",
+      "Error Cells",
+      "Section",
+      "Question",
+      "Max Score",
+      "Status",
+      "Details",
+      "Reference Solution",
+    ];
+    const ordered = [
+      ...preferred.filter((key) => headers.includes(key)),
+      ...headers.filter((key) => !preferred.includes(key)),
+    ];
     const escape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
-    return [headers.map(escape).join(","), ...rows.map((row) => headers.map((key) => escape(row[key])).join(","))].join("\n");
+    return [ordered.map(escape).join(","), ...rows.map((row) => ordered.map((key) => escape(row[key])).join(","))].join("\n");
   };
 
   const downloadCsv = (rows, filename) => {
@@ -88,7 +114,10 @@
 
     const selectFiles = (selected) => {
       const accepted = Array.from(selected || []).filter((file) => {
-        if (acceptIpynb) return file.name.endsWith(".ipynb");
+        if (acceptIpynb) {
+          const name = file.name.toLowerCase();
+          return name.endsWith(".ipynb") || name.endsWith(".py");
+        }
         return file.name.endsWith(".yaml") || file.name.endsWith(".yml");
       });
       state[key === "rubric" ? "rubricFiles" : key] = multiple ? accepted.slice(0, 50) : accepted.slice(0, 1);
@@ -383,6 +412,7 @@
               <th><button class="sort-button" type="button" data-sort="Final Verdict">Final verdict ${icons.sort}</button></th>
               <th>Failure reasons</th>
               <th>Error cells</th>
+              <th>Reference solution</th>
             </tr>
           </thead>
           <tbody>
@@ -401,6 +431,7 @@
                 </td>
                 <td class="reason-cell" title="${(row["Failure Reasons"] || "").replaceAll('"', "&quot;")}">${row["Failure Reasons"] || "—"}</td>
                 <td class="error-cell" title="${(row["Error Cells"] || "").replaceAll('"', "&quot;")}">${row["Error Cells"] || "—"}</td>
+                <td class="reason-cell" title="${(row["Reference Solution"] || "").replaceAll('"', "&quot;")}">${row["Reference Solution"] ? String(row["Reference Solution"]).slice(0, 120) + (String(row["Reference Solution"]).length > 120 ? "…" : "") : "—"}</td>
               </tr>`
               )
               .join("")}
@@ -436,6 +467,11 @@
                 <strong>${row.Candidate}</strong>
                 <span>${row.Question}</span>
                 <b>${Number(row.Score).toFixed(1)} / ${Number(row["Max Score"]).toFixed(1)}</b>
+                ${
+                  row["Reference Solution"]
+                    ? `<small title="${String(row["Reference Solution"]).replaceAll('"', "&quot;")}">Ref: ${String(row["Reference Solution"]).slice(0, 80)}${String(row["Reference Solution"]).length > 80 ? "…" : ""}</small>`
+                    : ""
+                }
               </div>`
               )
               .join("")}
@@ -554,7 +590,7 @@
     els.pageHeading.textContent = complete ? "Candidate performance overview" : "Grade notebook submissions";
     els.pageSubheading.textContent = complete
       ? "Batch-level results, failure patterns, and candidate outcomes in one workspace."
-      : "Upload a reference, candidate notebooks, and a YAML rubric to run automated checks.";
+      : "Upload a reference, candidate notebooks or .py scripts, and a YAML rubric to run automated checks.";
 
     if (complete) {
       els.runMetadata.hidden = false;
