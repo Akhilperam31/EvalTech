@@ -1,10 +1,22 @@
 import copy
+import shutil
 import tempfile
 from pathlib import Path
 
 from testbook import testbook
 
 from .rubric_loader import load_rubric_from_path
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+def _copy_assignment_data(temp_dir: Path) -> None:
+    """Make bundled CSVs available next to the notebook during grading."""
+    if not DATA_DIR.is_dir():
+        return
+    for path in DATA_DIR.iterdir():
+        if path.is_file():
+            shutil.copy2(path, Path(temp_dir) / path.name)
 
 
 def grade_with_testbook(notebook_bytes, candidate_name, rubric=None, timeout=None):
@@ -16,6 +28,7 @@ def grade_with_testbook(notebook_bytes, candidate_name, rubric=None, timeout=Non
     with tempfile.TemporaryDirectory(prefix="notebook-grader-") as temp_dir:
         notebook_path = Path(temp_dir) / "submission.ipynb"
         notebook_path.write_bytes(notebook_bytes)
+        _copy_assignment_data(temp_dir)
         try:
             with testbook(
                 str(notebook_path),

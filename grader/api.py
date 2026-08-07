@@ -4,6 +4,7 @@ import os
 import threading
 import uuid
 from datetime import date
+from pathlib import Path
 
 import nbformat
 import numpy as np
@@ -23,9 +24,14 @@ from .rubric_loader import (
 )
 from .testbook_grader import grade_with_testbook
 
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
 
 def _cors_origins():
-    raw = os.getenv("FRONTEND_ORIGINS", "http://localhost:5173")
+    raw = os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173",
+    )
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
@@ -299,3 +305,32 @@ def get_job(job_id: str):
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
         return job.copy()
+
+
+def _frontend_file(name: str) -> FileResponse:
+    path = (FRONTEND_DIR / name).resolve()
+    if FRONTEND_DIR.resolve() not in path.parents and path != FRONTEND_DIR.resolve():
+        raise HTTPException(status_code=404, detail="Not found")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Frontend not found")
+    return FileResponse(path)
+
+
+@app.get("/")
+def serve_index():
+    return _frontend_file("index.html")
+
+
+@app.get("/styles.css")
+def serve_styles():
+    return _frontend_file("styles.css")
+
+
+@app.get("/app.js")
+def serve_app_js():
+    return _frontend_file("app.js")
+
+
+@app.get("/ui-analysis-concept.html")
+def serve_concept():
+    return _frontend_file("ui-analysis-concept.html")
