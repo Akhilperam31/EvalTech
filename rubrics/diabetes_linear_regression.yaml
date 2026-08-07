@@ -3,13 +3,13 @@
 
 name: Diabetes Linear Regression
 description: Hidden correctness checks for the sklearn diabetes notebook assignment.
-pass_percentage: 70
+pass_percentage: 85
 timeout_seconds: 120
 
 graph_tests:
   enabled: true
   max_points: 20
-  pass_threshold: 0.45
+  pass_threshold: 0.55
 # If enabled is false (or max_points is 0), hidden tests are auto-scaled to 100 total.
 
 hidden_tests:
@@ -45,21 +45,22 @@ hidden_tests:
     points: 5
     expression: "len(y_pred) == len(y_test) and len(y_pred) == 89"
 
+  # Formula check + quality floor (blocks hardcoded 0/1 and weak nonsense fits)
   - name: Correct MAE
     points: 7
-    expression: "abs(float(mae) - float(mean_absolute_error(y_test, y_pred))) < 1e-8"
+    expression: "abs(float(mae) - float(mean_absolute_error(y_test, y_pred))) < 1e-8 and float(mae) < 55"
 
   - name: Correct MSE
     points: 7
-    expression: "abs(float(mse) - float(mean_squared_error(y_test, y_pred))) < 1e-8"
+    expression: "abs(float(mse) - float(mean_squared_error(y_test, y_pred))) < 1e-8 and float(mse) < 3500"
 
   - name: Correct RMSE
     points: 8
-    expression: "abs(float(rmse) - float(mean_squared_error(y_test, y_pred) ** 0.5)) < 1e-8"
+    expression: "abs(float(rmse) - float(mean_squared_error(y_test, y_pred) ** 0.5)) < 1e-8 and float(rmse) < 60"
 
   - name: Correct R-squared
     points: 7
-    expression: "abs(float(r2) - float(r2_score(y_test, y_pred))) < 1e-8"
+    expression: "abs(float(r2) - float(r2_score(y_test, y_pred))) < 1e-8 and float(r2) > 0.40"
 
   - name: Coefficient interpretation data
     points: 5

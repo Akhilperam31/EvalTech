@@ -70,6 +70,7 @@
     // Keep Reference Solution near the end for readability in Excel
     const preferred = [
       "Candidate",
+      "Graded At",
       "Score",
       "Maximum",
       "Percentage",
@@ -77,12 +78,14 @@
       "Failed Items",
       "Failure Reasons",
       "Error Cells",
+      "Reference Solution",
+      "Email Subject",
+      "Email Body",
       "Section",
       "Question",
       "Max Score",
       "Status",
       "Details",
-      "Reference Solution",
     ];
     const ordered = [
       ...preferred.filter((key) => headers.includes(key)),
@@ -504,7 +507,8 @@
       render();
     });
     document.getElementById("export-summary").addEventListener("click", () => {
-      downloadCsv(job.summary, `candidate_grading_results_${job.report_date}.csv`);
+      const stamp = job.report_stamp || String(job.report_date || "").replaceAll(/[:\s]/g, "_");
+      downloadCsv(job.summary, `candidate_grading_results_${stamp}.csv`);
     });
     document.querySelectorAll("[data-sort]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -531,7 +535,8 @@
     const exportDetails = document.getElementById("export-details");
     if (exportDetails) {
       exportDetails.addEventListener("click", () => {
-        downloadCsv(job.details, `candidate_grading_details_${job.report_date}.csv`);
+        const stamp = job.report_stamp || String(job.report_date || "").replaceAll(/[:\s]/g, "_");
+        downloadCsv(job.details, `candidate_grading_details_${stamp}.csv`);
       });
     }
   };

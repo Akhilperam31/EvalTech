@@ -3,9 +3,11 @@ import io
 import os
 import threading
 import uuid
-from datetime import date
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from pathlib import Path
 
+import nbformat
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,9 +23,40 @@ from .rubric_loader import (
     prepare_rubric_for_reference,
     rubric_public_summary,
 )
-from .testbook_grader import grade_with_testbook, is_supported_submission, load_reference_notebook
+from .testbook_grader import (
+    _fail_remaining_hidden_tests,
+    _format_reference_block,
+    cell_source_text,
+    grade_with_testbook,
+    is_supported_submission,
+    load_reference_notebook,
+    markdown_heading_match,
+    nearest_section_heading,
+    normalize_submission_bytes,
+    reference_solution_for_code_cell,
+)
+
+# Headless plotting + limit BLAS threads so parallel kernels don't oversubscribe CPUs.
+os.environ.setdefault("MPLBACKEND", "Agg")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+DEFAULT_GRADE_WORKERS = 2
+MAX_GRADE_WORKERS = 8
+
+
+def _grade_workers(total: int) -> int:
+    """How many candidates to grade at once (strict mode still re-runs each notebook)."""
+    raw = os.getenv("GRADE_WORKERS", str(DEFAULT_GRADE_WORKERS))
+    try:
+        requested = int(raw)
+    except ValueError:
+        requested = DEFAULT_GRADE_WORKERS
+    requested = max(1, min(requested, MAX_GRADE_WORKERS))
+    return max(1, min(requested, total or 1))
 
 
 def _cors_origins():
@@ -53,10 +86,16 @@ def code_cells(notebook):
 
 def output_images(cell):
     images = []
-    for output in cell.get("outputs", []):
-        if output.output_type not in {"execute_result", "display_data"}:
+    for output in cell.get("outputs", []) if hasattr(cell, "get") else getattr(cell, "outputs", []) or []:
+        output_type = (
+            output.get("output_type")
+            if isinstance(output, dict)
+            else getattr(output, "output_type", None)
+        )
+        if output_type not in {"execute_result", "display_data"}:
             continue
-        encoded = output.get("data", {}).get("image/png")
+        data = output.get("data", {}) if isinstance(output, dict) else getattr(output, "data", {}) or {}
+        encoded = data.get("image/png") if hasattr(data, "get") else None
         if not encoded:
             continue
         if isinstance(encoded, list):
@@ -83,20 +122,33 @@ def image_similarity(reference, candidate):
     return 0.15 * size_score + 0.45 * pixel_score + 0.40 * correlation_score
 
 
-def graph_rows(reference_nb, candidate_nb, candidate_name, graph_config):
+def graph_rows(reference_nb, candidate_nb, candidate_name, graph_config, uploaded_nb=None):
     if not graph_config.get("enabled", True):
         return []
 
     reference_graphs = []
     candidate_by_id = {cell.get("id"): cell for cell in code_cells(candidate_nb) if cell.get("id")}
     candidate_cells = code_cells(candidate_nb)
+    uploaded_by_id = {}
+    uploaded_cells = []
+    if uploaded_nb is not None:
+        uploaded_by_id = {cell.get("id"): cell for cell in code_cells(uploaded_nb) if cell.get("id")}
+        uploaded_cells = code_cells(uploaded_nb)
+
     for index, ref_cell in enumerate(code_cells(reference_nb), start=1):
         ref_images = output_images(ref_cell)
         if ref_images:
             candidate_cell = candidate_by_id.get(ref_cell.get("id"))
             if candidate_cell is None and index - 1 < len(candidate_cells):
                 candidate_cell = candidate_cells[index - 1]
-            reference_graphs.append((index, ref_cell, ref_images, output_images(candidate_cell or {})))
+            cand_images = output_images(candidate_cell or {})
+            # Fallback: use pre-executed plots from the upload if re-exec captured none
+            if not cand_images and uploaded_nb is not None:
+                up_cell = uploaded_by_id.get(ref_cell.get("id"))
+                if up_cell is None and index - 1 < len(uploaded_cells):
+                    up_cell = uploaded_cells[index - 1]
+                cand_images = output_images(up_cell or {})
+            reference_graphs.append((index, ref_cell, ref_images, cand_images))
 
     if not reference_graphs:
         return []
@@ -113,6 +165,22 @@ def graph_rows(reference_nb, candidate_nb, candidate_name, graph_config):
                 max(image_similarity(ref, candidate) for candidate in candidate_images) for ref in ref_images
             ) / len(ref_images)
             similarity = 0.5 * count_score + 0.5 * visual_score
+
+        ref_source = ""
+        source = cell_source_text(ref_cell).strip()
+        if similarity < pass_threshold and source:
+            ref_source = _format_reference_block(
+                "",
+                source,
+                kind="GRAPH FAIL",
+                question=f"Graph output Q{index} (cell {ref_cell.get('id', index)})",
+                note=(
+                    f"Visual match {similarity:.0%}; "
+                    f"graphs {len(candidate_images)}/{len(ref_images)}. "
+                    "Your cell should produce similar plot output(s)."
+                ),
+            )
+
         rows.append(
             {
                 "Candidate": candidate_name,
@@ -121,13 +189,161 @@ def graph_rows(reference_nb, candidate_nb, candidate_name, graph_config):
                 "Score": max_points * similarity,
                 "Max Score": max_points,
                 "Status": "Pass" if similarity >= pass_threshold else "Fail",
-                "Details": f"Visual match {similarity:.0%}; graphs {len(candidate_images)}/{len(ref_images)}; cell {ref_cell.get('id', index)}",
+                "Details": (
+                    f"Visual match {similarity:.0%}; "
+                    f"graphs {len(candidate_images)}/{len(ref_images)}; "
+                    f"cell {ref_cell.get('id', index)}"
+                ),
+                "Reference Solution": ref_source,
             }
         )
     return rows
 
 
-def summarize(details, execution_errors, pass_percentage):
+def _join_ref_blocks(blocks):
+    if not blocks:
+        return ""
+    if len(blocks) == 1:
+        return blocks[0]
+    return "\n\n".join(f"[{i}/{len(blocks)}]\n{block}" for i, block in enumerate(blocks, start=1))
+
+
+# Combined-mistake notebooks: always include reference for every intentional mistake cell.
+_COMBINED_MISTAKE_CELL_IDS = (
+    "fill-missing",
+    "remove-duplicates",
+    "outliers",
+    "binning",
+    "univariate",
+    "multivariate",
+)
+
+
+def _build_email_fields(candidate, percentage, verdict, error_cells, failure_reasons, ref_blocks):
+    """
+    Mail-merge friendly fields for emailing candidates.
+    Passed submissions that still have mistakes also get reference code.
+    """
+    subject = f"Notebook grading feedback — {Path(str(candidate)).name}"
+    has_issues = bool((error_cells or "").strip() or ref_blocks)
+
+    if verdict == "Passed" and not has_issues:
+        body = (
+            f"Hi,\n\n"
+            f"Your submission ({Path(str(candidate)).name}) passed automated grading "
+            f"with a score of {percentage}%.\n\n"
+            f"Regards,\nGrading Team\n"
+        )
+        return subject, body
+
+    lines = ["Hi,", ""]
+    if verdict == "Passed":
+        lines.append(
+            f"Your submission ({Path(str(candidate)).name}) passed automated grading "
+            f"(score: {percentage}%), but some checks still failed. "
+            "Please review the feedback below."
+        )
+    else:
+        lines.append(
+            f"Your submission ({Path(str(candidate)).name}) did not pass automated grading "
+            f"(score: {percentage}%)."
+        )
+    lines.append("")
+
+    if error_cells:
+        lines.append("Where it went wrong:")
+        for cell in error_cells.split("; "):
+            if cell.strip():
+                lines.append(f"  • {cell.strip()}")
+        lines.append("")
+
+    # Short root-cause lines only (avoid dumping every skipped hidden test)
+    short_reasons = []
+    for part in (failure_reasons or "").split("; "):
+        p = part.strip()
+        if not p:
+            continue
+        if p.startswith("Hidden tests skipped") or p.startswith("Graph tests skipped"):
+            short_reasons.append(p)
+            continue
+        if p.startswith("HEADING MISTAKE") or p.startswith("CELL ERROR") or p.startswith("CELL NOT RUN"):
+            short_reasons.append(p)
+            continue
+        if "Assertion failed" in p or "Visual match" in p:
+            short_reasons.append(p)
+            continue
+    if short_reasons:
+        lines.append("Details:")
+        for r in short_reasons[:8]:
+            lines.append(f"  • {r}")
+        if len(short_reasons) > 8:
+            lines.append(f"  • … and {len(short_reasons) - 8} more")
+        lines.append("")
+
+    if ref_blocks:
+        lines.append("Correct reference solution for the failed cell(s):")
+        lines.append("")
+        lines.append(_join_ref_blocks(ref_blocks))
+        lines.append("")
+        lines.append(
+            "Please fix these cells using the reference above, re-run all notebook cells, "
+            "and resubmit."
+        )
+    elif "HEADING MISTAKE" in (error_cells or ""):
+        lines.append(
+            "Your notebook headings do not match the assignment. "
+            "Please download the correct template and submit that notebook "
+            "(hidden tests were not run on the wrong file)."
+        )
+    else:
+        lines.append("See the grading report for more detail.")
+
+    lines.extend(["", "Regards,", "Grading Team", ""])
+    return subject, "\n".join(lines)
+
+
+def _backfill_combined_mistake_refs(ref_blocks, reference_nb):
+    """Ensure combined_mistakes candidates get reference code for every intentional mistake."""
+    if reference_nb is None:
+        return ref_blocks
+    existing = "\n".join(ref_blocks)
+    by_id = {
+        cell.get("id"): cell
+        for cell in reference_nb.cells
+        if cell.cell_type == "code" and cell.get("id")
+    }
+    enriched = list(ref_blocks)
+    for cell_id in _COMBINED_MISTAKE_CELL_IDS:
+        cell = by_id.get(cell_id)
+        if cell is None:
+            continue
+        source = cell_source_text(cell).strip()
+        if not source:
+            continue
+        # Skip if this cell source is already covered by a failure ref block
+        if source in existing:
+            continue
+        block = _format_reference_block(
+            "",
+            source,
+            kind="COMBINED MISTAKE",
+            question=f"Cell `{cell_id}`",
+            note="Included so every intentional combined mistake has reference code.",
+        )
+        enriched.append(block)
+        existing = f"{existing}\n{source}"
+    return enriched
+
+
+def summarize(details, execution_errors, pass_percentage, reference_nb=None):
+    """
+    Build per-candidate summary for Excel/CSV (used to email candidates).
+
+    Reference Solution / Email Body keep snippets for real failures
+    (cell errors, heading mistake banner, hidden-test fails, graph fails).
+    Passed candidates that still have mistakes also receive those references.
+    Combined-mistake notebooks get reference code for every intentional mistake cell.
+    """
     grouped = {}
     for row in details:
         item = grouped.setdefault(
@@ -140,17 +356,80 @@ def summarize(details, execution_errors, pass_percentage):
                 "Failure Reasons": [],
                 "Error Cells": [],
                 "Reference Solution": "",
+                "Email Subject": "",
+                "Email Body": "",
+                "_ref_email": [],
+                "_heading": [],
+                "_cell_errors": [],
+                "_hidden_real": [],
+                "_hidden_skipped": False,
+                "_graph_real": [],
+                "_graph_skipped": False,
+                "_other": [],
             },
         )
         item["Score"] += row["Score"]
         item["Maximum"] += row["Max Score"]
-        if row["Status"] != "Pass":
-            item["Failed Items"] += 1
-            item["Failure Reasons"].append(f"{row['Question']}: {row.get('Details', row['Status'])}")
-            item["Error Cells"].append(row["Question"])
-            # Keep the first non-empty reference solution (first failing cell)
-            if not item["Reference Solution"] and row.get("Reference Solution"):
-                item["Reference Solution"] = row["Reference Solution"]
+        status = row["Status"]
+        section = row.get("Section") or ""
+        question = row.get("Question") or ""
+        details_text = row.get("Details") or status
+
+        if status == "Pass":
+            continue
+
+        ref = (row.get("Reference Solution") or "").strip()
+
+        # Skipped = remaining unchecked cells after a blocker — do NOT put in email pack
+        if status == "Skipped":
+            continue
+
+        # Only attach reference snippets for actionable failures (email-critical)
+        if ref and section in {
+            "Cell output check",
+            "Cell execution",
+            "Hidden test",
+            "Notebook identity",
+            "Graph test",
+        }:
+            # Skip collapsed "Skipped hidden tests" rows (empty ref anyway)
+            if section == "Hidden test" and (
+                "Skipped hidden tests" in details_text or details_text.startswith("Skipped")
+            ):
+                pass
+            elif section == "Graph test" and "Skipped" in details_text:
+                pass
+            elif ref not in item["_ref_email"]:
+                if section != "Notebook identity":
+                    item["_ref_email"].append(ref)
+
+        item["Failed Items"] += 1
+
+        if section == "Notebook identity":
+            item["_heading"].append(details_text)
+            item["Error Cells"].append("HEADING MISTAKE")
+        elif section in {"Cell output check", "Cell execution"}:
+            item["_cell_errors"].append(details_text)
+            exc = ""
+            if "CELL ERROR (" in details_text:
+                exc = details_text.split("CELL ERROR (", 1)[1].split(")", 1)[0]
+            label = f"{question} ({exc})" if exc else question
+            item["Error Cells"].append(label)
+        elif section == "Hidden test":
+            if "Skipped hidden tests" in details_text or details_text.startswith("Skipped"):
+                item["_hidden_skipped"] = True
+            else:
+                item["_hidden_real"].append(f"{question}: {details_text}")
+                item["Error Cells"].append(question)
+        elif section == "Graph test":
+            if "Skipped" in details_text:
+                item["_graph_skipped"] = True
+            else:
+                item["_graph_real"].append(f"{question}: {details_text}")
+                item["Error Cells"].append(question)
+        else:
+            item["_other"].append(f"{question}: {details_text}")
+            item["Error Cells"].append(question)
 
     summary = []
     for candidate, item in grouped.items():
@@ -161,10 +440,232 @@ def summarize(details, execution_errors, pass_percentage):
         item["Final Verdict"] = (
             "Passed" if percentage >= pass_percentage and candidate not in execution_errors else "Failed"
         )
-        item["Failure Reasons"] = "; ".join(item["Failure Reasons"]) if item["Failure Reasons"] else ""
-        item["Error Cells"] = "; ".join(item["Error Cells"]) if item["Error Cells"] else ""
+
+        reasons = []
+        reasons.extend(item.pop("_heading"))
+        reasons.extend(item.pop("_cell_errors"))
+        if item.pop("_hidden_skipped"):
+            root = "heading or cell errors"
+            if any("HEADING MISTAKE" in r for r in reasons):
+                root = "heading mistake"
+            elif any("CELL ERROR" in r or "CELL NOT RUN" in r for r in reasons):
+                root = "cell errors"
+            reasons.append(f"Hidden tests skipped ({root} — not evaluated)")
+        reasons.extend(item.pop("_hidden_real"))
+        if item.pop("_graph_skipped"):
+            reasons.append("Graph tests skipped (notebook blocked earlier)")
+        reasons.extend(item.pop("_graph_real"))
+        reasons.extend(item.pop("_other"))
+
+        seen = set()
+        error_cells = []
+        for cell in item["Error Cells"]:
+            if cell not in seen:
+                seen.add(cell)
+                error_cells.append(cell)
+
+        item["Failure Reasons"] = "; ".join(reasons) if reasons else ""
+        item["Error Cells"] = "; ".join(error_cells) if error_cells else ""
+
+        ref_blocks = item.pop("_ref_email")
+        # Heading mistake: one compact guidance block (no full notebook dump in email)
+        if "HEADING MISTAKE" in item["Error Cells"] and not ref_blocks:
+            ref_blocks = [
+                _format_reference_block(
+                    "",
+                    "# Use the official assignment notebook template\n"
+                    "# Keep the original markdown headings unchanged\n"
+                    "# Then complete the code cells and Run All before submitting",
+                    kind="HEADING MISTAKE",
+                    note="Wrong file submitted — hidden tests were not run.",
+                )
+            ]
+
+        # Combined notebooks: include reference for every intentional mistake cell
+        if "combined_mistakes" in str(candidate).lower():
+            ref_blocks = _backfill_combined_mistake_refs(ref_blocks, reference_nb)
+
+        item["Reference Solution"] = _join_ref_blocks(ref_blocks)
+        subject, body = _build_email_fields(
+            candidate,
+            item["Percentage"],
+            item["Final Verdict"],
+            item["Error Cells"],
+            item["Failure Reasons"],
+            ref_blocks,
+        )
+        item["Email Subject"] = subject
+        item["Email Body"] = body
         summary.append(item)
     return sorted(summary, key=lambda row: row["Candidate"].lower())
+
+def _heading_identity_row(candidate_name, reference_nb, candidate_bytes):
+    """Flag when markdown headings show the wrong notebook was uploaded."""
+    # .py scripts have no markdown — do not treat as HEADING MISTAKE
+    if (candidate_name or "").lower().endswith(".py"):
+        return {
+            "Candidate": candidate_name,
+            "Section": "Notebook identity",
+            "Question": "Markdown headings",
+            "Score": 0.0,
+            "Max Score": 0.0,
+            "Status": "Pass",
+            "Details": "Heading check skipped for .py submission.",
+            "Reference Solution": "",
+        }
+
+    try:
+        candidate_nb = nbformat.reads(
+            normalize_submission_bytes(candidate_bytes, candidate_name).decode("utf-8"),
+            as_version=4,
+        )
+    except Exception as exc:
+        return {
+            "Candidate": candidate_name,
+            "Section": "Notebook identity",
+            "Question": "Markdown headings",
+            "Score": 0.0,
+            "Max Score": 0.0,
+            "Status": "Fail",
+            "Details": f"Could not read candidate notebook for heading check: {type(exc).__name__}",
+            "Reference Solution": "",
+        }
+
+    report = markdown_heading_match(reference_nb, candidate_nb)
+    return {
+        "Candidate": candidate_name,
+        "Section": "Notebook identity",
+        "Question": "Markdown headings",
+        "Score": 0.0,
+        "Max Score": 0.0,
+        "Status": "Pass" if report["matched"] else "Fail",
+        "Details": report["details"],
+        "Reference Solution": "",
+    }
+
+
+def _reference_rows_for_wrong_notebook(candidate_name, reference_nb):
+    """Store all reference code answers in Excel when the wrong file was uploaded."""
+    rows = []
+    if reference_nb is None:
+        return rows
+    code_cell_index = -1
+    for cell_index, cell in enumerate(reference_nb.cells):
+        if cell.cell_type != "code":
+            continue
+        code_cell_index += 1
+        section = nearest_section_heading(reference_nb, cell_index)
+        question = (
+            f"Code cell {code_cell_index + 1}: {section}"
+            if section
+            else f"Code cell {code_cell_index + 1}"
+        )
+        ref_solution = _format_reference_block(
+            section,
+            reference_solution_for_code_cell(reference_nb, code_cell_index, cell),
+            kind="HEADING MISTAKE",
+            question=question,
+            note="Wrong notebook headings — this cell was not graded; correct answer below.",
+        )
+        if not ref_solution:
+            continue
+        rows.append(
+            {
+                "Candidate": candidate_name,
+                "Section": "Reference (unchecked)",
+                "Question": question,
+                "Score": 0.0,
+                "Max Score": 0.0,
+                "Status": "Skipped",
+                "Details": (
+                    "Not checked — candidate markdown headings do not match the reference. "
+                    "Wrong file; reference solution stored for Excel/CSV."
+                ),
+                "Reference Solution": ref_solution,
+            }
+        )
+    return rows
+
+
+def _grade_one_candidate(name, content, active_rubric, reference_nb, graph_config):
+    """Strict-mode grade for a single candidate (full notebook re-execution)."""
+    identity_row = _heading_identity_row(name, reference_nb, content)
+
+    # Wrong headings → wrong file: do not re-execute or run hidden / graph tests
+    if identity_row["Status"] != "Pass":
+        reason = (
+            "Skipped hidden tests: HEADING MISTAKE — candidate markdown headings "
+            "do not match the reference (wrong or unrelated notebook). "
+            + identity_row.get("Details", "")
+        )
+        detail_rows = [identity_row]
+        detail_rows.extend(_reference_rows_for_wrong_notebook(name, reference_nb))
+        _fail_remaining_hidden_tests(
+            detail_rows,
+            active_rubric["hidden_tests"],
+            name,
+            reason,
+            reference_solution="",
+        )
+        if graph_config.get("enabled", True) and float(graph_config.get("max_points", 0)) > 0:
+            detail_rows.append(
+                {
+                    "Candidate": name,
+                    "Section": "Graph test",
+                    "Question": "Graph execution",
+                    "Score": 0.0,
+                    "Max Score": float(graph_config.get("max_points", 20)),
+                    "Status": "Execution Error",
+                    "Details": "Skipped — wrong notebook headings (not the expected assignment file).",
+                    "Reference Solution": "",
+                }
+            )
+        return name, detail_rows, reason
+
+    rows, executed_nb, error = grade_with_testbook(
+        content, name, rubric=active_rubric, reference_nb=reference_nb
+    )
+    for row in rows:
+        row.setdefault("Reference Solution", "")
+
+    uploaded_nb = None
+    try:
+        uploaded_nb = nbformat.reads(
+            normalize_submission_bytes(content, name).decode("utf-8"),
+            as_version=4,
+        )
+    except Exception:
+        uploaded_nb = None
+
+    detail_rows = [identity_row, *rows]
+    if executed_nb is not None:
+        graph_detail_rows = graph_rows(
+            reference_nb,
+            executed_nb,
+            name,
+            graph_config,
+            uploaded_nb=uploaded_nb,
+        )
+        for row in graph_detail_rows:
+            row.setdefault("Reference Solution", "")
+        detail_rows.extend(graph_detail_rows)
+    elif graph_config.get("enabled", True) and float(graph_config.get("max_points", 0)) > 0:
+        detail_rows.append(
+            {
+                "Candidate": name,
+                "Section": "Graph test",
+                "Question": "Graph execution",
+                "Score": 0.0,
+                "Max Score": float(graph_config.get("max_points", 20)),
+                "Status": "Execution Error",
+                "Details": "Skipped — notebook stopped on a cell error before graph checks.",
+                "Reference Solution": next(
+                    (r.get("Reference Solution") or "" for r in rows if r.get("Reference Solution")),
+                    "",
+                ),
+            }
+        )
+    return name, detail_rows, error
 
 
 def execute_job(job_id, reference_name, reference_bytes, candidate_payloads, rubric):
@@ -174,54 +675,61 @@ def execute_job(job_id, reference_name, reference_bytes, candidate_payloads, rub
     reference_has_plots = any(output_images(cell) for cell in code_cells(reference_nb))
     active_rubric = prepare_rubric_for_reference(rubric, reference_has_plots)
     graph_config = active_rubric["graph_tests"]
-    details = []
-    execution_errors = {}
+    workers = _grade_workers(len(candidate_payloads))
+    results = {}
+    completed = 0
 
     with jobs_lock:
         jobs[job_id]["rubric"] = rubric_public_summary(active_rubric)
+        jobs[job_id]["workers"] = workers
 
-    for index, (name, content) in enumerate(candidate_payloads, start=1):
-        rows, executed_nb, error = grade_with_testbook(
-            content, name, rubric=active_rubric, reference_nb=reference_nb
-        )
-        # Ensure every detail row has the export column
-        for row in rows:
-            row.setdefault("Reference Solution", "")
-        details.extend(rows)
-        if executed_nb is not None:
-            graph_detail_rows = graph_rows(reference_nb, executed_nb, name, graph_config)
-            for row in graph_detail_rows:
-                row.setdefault("Reference Solution", "")
-            details.extend(graph_detail_rows)
-        else:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {
+            pool.submit(
+                _grade_one_candidate,
+                name,
+                content,
+                active_rubric,
+                reference_nb,
+                graph_config,
+            ): name
+            for name, content in candidate_payloads
+        }
+        for future in as_completed(futures):
+            name, detail_rows, error = future.result()
+            results[name] = (detail_rows, error)
+            completed += 1
+            with jobs_lock:
+                jobs[job_id].update(completed=completed, current=name)
+
+    details = []
+    execution_errors = {}
+    for name, _content in candidate_payloads:
+        detail_rows, error = results[name]
+        details.extend(detail_rows)
+        if error:
             execution_errors[name] = error
-            if graph_config.get("enabled", True) and float(graph_config.get("max_points", 0)) > 0:
-                # Skip graph scoring when notebook did not finish executing
-                details.append(
-                    {
-                        "Candidate": name,
-                        "Section": "Graph test",
-                        "Question": "Graph execution",
-                        "Score": 0.0,
-                        "Max Score": float(graph_config.get("max_points", 20)),
-                        "Status": "Execution Error",
-                        "Details": "Skipped — notebook stopped on a cell error before graph checks.",
-                        "Reference Solution": next(
-                            (r.get("Reference Solution") or "" for r in rows if r.get("Reference Solution")),
-                            "",
-                        ),
-                    }
-                )
-        with jobs_lock:
-            jobs[job_id].update(completed=index, current=name)
+
+    now = datetime.now()
+    report_date = now.strftime("%Y-%m-%d %H:%M")
+    report_stamp = now.strftime("%Y-%m-%d_%H%M")
+    summary = summarize(
+        details,
+        execution_errors,
+        active_rubric["pass_percentage"],
+        reference_nb=reference_nb,
+    )
+    for row in summary:
+        row["Graded At"] = report_date
 
     with jobs_lock:
         jobs[job_id].update(
             status="complete",
             current=None,
-            summary=summarize(details, execution_errors, active_rubric["pass_percentage"]),
+            summary=summary,
             details=details,
-            report_date=date.today().isoformat(),
+            report_date=report_date,
+            report_stamp=report_stamp,
         )
 
 
