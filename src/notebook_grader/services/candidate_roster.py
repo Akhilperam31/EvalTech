@@ -455,6 +455,52 @@ def build_submission_workbook(candidates: list[dict[str, str]], check: dict) -> 
     return _build_workbook(rows, (24, 18, 32, 22, 14, 25), "Submission Management")
 
 
+_EVALUATION_EXPORT_COLUMNS = {
+    "name": ("Name", 24),
+    "employee_id": ("Employee ID", 18),
+    "candidate_email": ("Email", 32),
+    "lob": ("LOB", 20),
+    "submitted": ("Submitted", 14),
+    "evaluation_status": ("Evaluation Status", 22),
+    "evaluation_date_time": ("Evaluation Date Time", 24),
+    "comments": ("Comments", 48),
+    "test_break": ("Test Break", 60),
+    "report": ("Report", 60),
+    "reeval": ("ReEval", 16),
+    "email_content": ("Email", 60),
+}
+
+
+def build_evaluation_report_workbook(columns: list[str], rows: list[dict[str, str]]) -> bytes:
+    """Export selected evaluation-table columns in the exact requested order."""
+    if not columns:
+        raise ContainerValidationError("Select at least one report column")
+    if len(columns) != len(set(columns)):
+        raise ContainerValidationError("Report columns cannot be duplicated")
+    unknown = [column for column in columns if column not in _EVALUATION_EXPORT_COLUMNS]
+    if unknown:
+        raise ContainerValidationError("Unknown evaluation report column")
+    if len(rows) > _MAX_ROWS:
+        raise ContainerValidationError(
+            f"The evaluation report supports at most {_MAX_ROWS:,} candidates"
+        )
+    headers = tuple(_EVALUATION_EXPORT_COLUMNS[column][0] for column in columns)
+    widths = tuple(_EVALUATION_EXPORT_COLUMNS[column][1] for column in columns)
+    workbook_rows: list[tuple] = [headers]
+    total_characters = 0
+    for row in rows:
+        values = []
+        for column in columns:
+            value = str(row.get(column, ""))
+            total_characters += len(value)
+            # Excel limits a single cell to 32,767 characters.
+            values.append(value[:32_767])
+        workbook_rows.append(tuple(values))
+    if total_characters > 20_000_000:
+        raise ContainerValidationError("The requested evaluation report is too large")
+    return _build_workbook(workbook_rows, widths, "Evaluation Report")
+
+
 class CandidateRosterService:
     """Manage one normalized candidate roster for each root container."""
 

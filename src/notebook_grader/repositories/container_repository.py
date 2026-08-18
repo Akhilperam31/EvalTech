@@ -60,6 +60,10 @@ class ContainerRepository(Protocol):
         is_default: bool,
         updated_at: str,
     ) -> ContainerRecord: ...
+    def clear_rubric(self, container_id: str, *, updated_at: str) -> ContainerRecord: ...
+    def remove_retained_reference(
+        self, container_id: str, filename: str, *, updated_at: str
+    ) -> ContainerRecord: ...
     def load_candidate_roster(self, container_id: str) -> dict | None: ...
     def replace_candidate_roster(self, container_id: str, roster: dict) -> dict: ...
     def load_submission_status(self, container_id: str) -> dict | None: ...
@@ -68,6 +72,9 @@ class ContainerRepository(Protocol):
         self, container_id: str
     ) -> tuple[tuple[str, bytes], tuple[str, bytes], dict[str, bytes]]: ...
     def load_references(self, container_id: str) -> dict[str, bytes]: ...
+    def load_retained_assets(
+        self, container_id: str
+    ) -> tuple[tuple[str, bytes], dict[str, bytes], dict[str, bytes]]: ...
     def delete(self, container_id: str) -> None: ...
     def delete_many(self, container_ids: list[str]) -> None: ...
     def record_job(self, container_id: str, job: JobRecord) -> ContainerRecord: ...
@@ -271,6 +278,67 @@ class FileSystemContainerRepository:
             self._write(path, record)
             return deepcopy(record)
 
+    def clear_rubric(self, container_id: str, *, updated_at: str) -> ContainerRecord:
+        """Persist a non-evaluable state while retaining reference and dataset assets."""
+        with self._lock:
+            path = self._path(container_id)
+            if not path.is_dir():
+                raise ContainerNotFoundError(container_id)
+            record = self._read(path)
+            record["configured"] = False
+            record["updated_at"] = updated_at
+            record.pop("rubric_filename", None)
+            record.pop("rubric", None)
+            artifacts = dict(record.get("artifacts") or {})
+            artifacts.pop("rubric", None)
+            record["artifacts"] = artifacts
+            self._write(path, record)
+            return deepcopy(record)
+
+    def remove_retained_reference(
+        self, container_id: str, filename: str, *, updated_at: str
+    ) -> ContainerRecord:
+        """Remove one retained reference from an unconfigured container's metadata."""
+        with self._lock:
+            path = self._path(container_id)
+            if not path.is_dir():
+                raise ContainerNotFoundError(container_id)
+            record = self._read(path)
+            names = [
+                name for name in record.get("reference_filenames", [])
+                if name != filename
+            ]
+            metadata = {
+                item.get("filename"): item
+                for item in record.get("references", [])
+                if isinstance(item, dict) and item.get("filename")
+            }
+            remaining_metadata = [metadata[name] for name in names if name in metadata]
+            artifacts = dict(record.get("artifacts") or {})
+            if names:
+                primary_name = (
+                    record.get("reference_filename")
+                    if record.get("reference_filename") in names
+                    else names[0]
+                )
+                primary = metadata.get(primary_name)
+                record["reference_filename"] = primary_name
+                record["reference_filenames"] = names
+                record["references"] = remaining_metadata
+                if primary is not None:
+                    record["reference"] = primary
+                    artifacts["reference"] = primary
+                artifacts["references"] = remaining_metadata
+            else:
+                for key in ("reference_filename", "reference_filenames", "reference", "references"):
+                    record.pop(key, None)
+                artifacts.pop("reference", None)
+                artifacts.pop("references", None)
+            record["artifacts"] = artifacts
+            record["updated_at"] = updated_at
+            self._write(path, record)
+            return deepcopy(record)
+
     def load_candidate_roster(self, container_id: str) -> dict | None:
         """Load the uploaded candidate roster attached to a root container."""
         with self._lock:
@@ -410,6 +478,30 @@ class FileSystemContainerRepository:
                 }
             except FileNotFoundError as exc:
                 raise ContainerNotFoundError(container_id) from exc
+
+    def load_retained_assets(
+        self, container_id: str
+    ) -> tuple[tuple[str, bytes], dict[str, bytes], dict[str, bytes]]:
+        """Load references/datasets retained after the final rubric is deleted."""
+        with self._lock:
+            path = self._path(container_id)
+            record = self._read(path)
+            revision_path = self._revision_path(path, int(record.get("revision", 1)))
+            assets_path = revision_path if revision_path.is_dir() else path
+            reference_name = record["reference_filename"]
+            reference_names = record.get("reference_filenames") or [reference_name]
+            try:
+                references = {
+                    name: (assets_path / "reference" / name).read_bytes()
+                    for name in reference_names
+                }
+                datasets = {
+                    name: (assets_path / "datasets" / name).read_bytes()
+                    for name in record.get("dataset_filenames", [])
+                }
+            except FileNotFoundError as exc:
+                raise ContainerNotFoundError(container_id) from exc
+            return (reference_name, references[reference_name]), references, datasets
 
     def delete(self, container_id: str) -> None:
         self.delete_many([container_id])

@@ -66,6 +66,16 @@ const identityForm = ({ name, description = "", isDefault }) => {
 const id = (value) => encodeURIComponent(value);
 
 export const evaluationApi = Object.freeze({
+  parseRubric(file, { signal } = {}) {
+    const form = new FormData();
+    form.append("file", file);
+    return request("/api/rubrics/parse", {
+      method: "POST",
+      body: form,
+      signal,
+    });
+  },
+
   listPrograms({ signal } = {}) {
     return request("/api/containers", { signal });
   },
@@ -131,6 +141,20 @@ export const evaluationApi = Object.freeze({
     );
   },
 
+  deleteReference(containerId, filename, { signal } = {}) {
+    return request(
+      `/api/containers/${id(containerId)}/references/${id(filename)}`,
+      { method: "DELETE", signal },
+    );
+  },
+
+  deleteRubric(containerId, rubricId, { signal } = {}) {
+    return request(
+      `/api/containers/${id(containerId)}/rubrics/${id(rubricId)}`,
+      { method: "DELETE", signal },
+    );
+  },
+
   uploadDatasets(containerId, datasets, { signal } = {}) {
     const form = new FormData();
     datasets.forEach((file) => form.append("datasets", file));
@@ -151,9 +175,30 @@ export const evaluationApi = Object.freeze({
     });
   },
 
+  createTargetEvaluation(containerId, targetLink, { signal } = {}) {
+    const form = new FormData();
+    form.append("target_link", targetLink.trim());
+    return request(`/api/containers/${id(containerId)}/grade/target`, {
+      method: "POST",
+      body: form,
+      signal,
+    });
+  },
+
+  reevaluateCandidate(containerId, candidateEmail, { signal } = {}) {
+    return request(
+      `/api/containers/${id(containerId)}/grade/target/candidate/${id(candidateEmail)}`,
+      { method: "POST", signal },
+    );
+  },
+
   listJobs(containerId, { limit = 20, offset = 0, signal } = {}) {
     const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     return request(`/api/containers/${id(containerId)}/jobs?${query}`, { signal });
+  },
+
+  getCandidateReports(containerId, { signal } = {}) {
+    return request(`/api/containers/${id(containerId)}/jobs/reports`, { signal });
   },
 
   getJob(containerId, jobId, { signal } = {}) {
@@ -222,6 +267,18 @@ export const evaluationApi = Object.freeze({
     return requestBlob(
       `/api/containers/${id(programId)}/subcontainers/${id(sectionId)}/submissions/download`,
       { signal },
+    );
+  },
+
+  downloadEvaluationReport(programId, sectionId, payload, { signal } = {}) {
+    return requestBlob(
+      `/api/containers/${id(programId)}/subcontainers/${id(sectionId)}/evaluation-report/download`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal,
+      },
     );
   },
 

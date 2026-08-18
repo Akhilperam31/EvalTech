@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from notebook_grader.config.settings import Settings
 from notebook_grader.repositories.container_repository import (
@@ -124,6 +125,20 @@ class ContainerServiceTests(unittest.TestCase):
 
         with self.assertRaises(ContainerIntegrityError):
             self.service.load_assets(created["id"])
+
+    def test_evaluation_matrix_reports_a_missing_rubric_reference(self):
+        rubric = VALID_RUBRIC.replace(
+            b"description: Used by service tests\n",
+            b"description: Used by service tests\nhands_on_file: reference.py\n",
+        )
+        created = self._create(rubric=("rubric.yaml", rubric))
+
+        with patch.object(self.repository, "load_references", return_value={}):
+            with self.assertRaisesRegex(
+                ContainerIntegrityError,
+                "Hands On file.*is missing",
+            ):
+                self.service.load_evaluation_matrix(created["id"])
 
     def test_update_identity_normalizes_fields_and_keeps_one_default_per_scope(self):
         first = self.service.create(name="Apex", description="First container")

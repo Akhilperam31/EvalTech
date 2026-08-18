@@ -4,7 +4,10 @@ from unittest.mock import patch
 import nbformat
 
 from notebook_grader.services.candidate_grading import heading_identity_row
-from notebook_grader.services.notebook_execution import grade_with_testbook
+from notebook_grader.services.notebook_execution import (
+    called_functions_in_notebook,
+    grade_with_testbook,
+)
 
 
 def notebook_bytes(title="# Assignment", source="answer = 42"):
@@ -18,6 +21,21 @@ def notebook_bytes(title="# Assignment", source="answer = 42"):
 
 
 class CandidateAcceptanceTests(unittest.TestCase):
+    def test_source_audit_detects_required_function_and_method_calls(self):
+        _content, notebook = notebook_bytes(
+            source=(
+                "df = load_diabetes(as_frame=True).frame\n"
+                "missing = df.isna().sum().sum()\n"
+                "duplicates = df.duplicated().sum()\n"
+                "joblib.dump(model, 'model.joblib')"
+            )
+        )
+
+        self.assertEqual(
+            called_functions_in_notebook(notebook),
+            ["dump", "duplicated", "isna", "load_diabetes", "sum"],
+        )
+
     def test_unexecuted_notebook_reaches_fresh_kernel_execution(self):
         content, _notebook = notebook_bytes()
         rubric = {

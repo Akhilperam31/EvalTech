@@ -158,15 +158,19 @@ def prepare_rubric_for_reference(rubric, reference_has_plot_outputs):
     return active
 
 
-def load_rubric_from_bytes(content):
+def parse_rubric_yaml_bytes(content):
+    """Parse a UTF-8 YAML rubric document without changing user-entered values."""
     try:
         text = content.decode("utf-8") if isinstance(content, (bytes, bytearray)) else str(content)
-        data = yaml.safe_load(text)
+        return yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise RubricError(f"Invalid YAML: {exc}") from exc
     except UnicodeDecodeError as exc:
         raise RubricError("Rubric file must be UTF-8 text") from exc
-    return normalize_rubric(data)
+
+
+def load_rubric_from_bytes(content):
+    return normalize_rubric(parse_rubric_yaml_bytes(content))
 
 
 def load_rubric_from_path(path=None):

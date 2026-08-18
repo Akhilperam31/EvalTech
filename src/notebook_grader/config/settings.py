@@ -1,9 +1,11 @@
 """Validated application settings loaded from environment variables."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 
 _SOURCE_PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -16,6 +18,7 @@ PROJECT_ROOT = next(
     _SOURCE_PROJECT_ROOT,
 )
 DEFAULT_CONTAINER_STORAGE_DIR = PROJECT_ROOT / "storage" / "containers"
+load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +33,9 @@ class Settings:
     max_artifact_bytes: int = 25 * 1024 * 1024
     max_container_bytes: int = 100 * 1024 * 1024
     max_job_bytes: int = 100 * 1024 * 1024
+    openai_api_key: str | None = field(default=None, repr=False)
+    openai_feedback_model: str = "gpt-4o"
+    openai_feedback_timeout_seconds: float = 60.0
     cors_origins: tuple[str, ...] = (
         "http://localhost:8000",
         "http://127.0.0.1:8000",
@@ -53,10 +59,18 @@ def get_settings() -> Settings:
     storage_dir = Path(
         os.getenv("CONTAINER_STORAGE_DIR", str(DEFAULT_CONTAINER_STORAGE_DIR))
     ).expanduser()
+    openai_settings = {
+        "openai_api_key": os.getenv("OPENAI_API_KEY"),
+        "openai_feedback_model": os.getenv("OPENAI_FEEDBACK_MODEL", "gpt-4o"),
+    }
     if raw_origins is None:
-        return Settings(container_storage_dir=storage_dir)
+        return Settings(container_storage_dir=storage_dir, **openai_settings)
     origins = tuple(origin.strip() for origin in raw_origins.split(",") if origin.strip())
-    return Settings(container_storage_dir=storage_dir, cors_origins=origins)
+    return Settings(
+        container_storage_dir=storage_dir,
+        cors_origins=origins,
+        **openai_settings,
+    )
 
 
 def configure_runtime() -> None:

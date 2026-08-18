@@ -3,7 +3,11 @@
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 
 from ...repositories.container_repository import ContainerNotFoundError
-from ...services.candidate_roster import CandidateRosterService, SubmissionSourceError
+from ...services.candidate_roster import (
+    CandidateRosterService,
+    SubmissionSourceError,
+    build_evaluation_report_workbook,
+)
 from ...services.container_service import (
     ContainerHierarchyError,
     ContainerValidationError,
@@ -13,6 +17,7 @@ from ..schemas import (
     CandidateRosterResponse,
     CandidateRosterUpdateRequest,
     CandidateSubmissionCheckResponse,
+    EvaluationReportExportRequest,
 )
 from ..uploads import UploadLimitError, read_uploads
 
@@ -138,6 +143,28 @@ def download_candidate_submissions(
         headers={
             "Content-Disposition": 'attachment; filename="submission-management.xlsx"'
         },
+    )
+
+
+@router.post("/subcontainers/{subcontainer_id}/evaluation-report/download")
+def download_evaluation_report(
+    parent_id: str,
+    subcontainer_id: str,
+    payload: EvaluationReportExportRequest,
+    roster: CandidateRosterService = Depends(_roster_service),
+):
+    try:
+        # Validate that the requested parent/sub-container scope exists.
+        roster.get_submission_status(parent_id, subcontainer_id)
+        content = build_evaluation_report_workbook(payload.columns, payload.rows)
+    except ContainerValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (ContainerNotFoundError, ContainerHierarchyError) as exc:
+        raise _translate_parent_error(exc) from exc
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="evaluation-report.xlsx"'},
     )
 
 

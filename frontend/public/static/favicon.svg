@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="EvalTech">
+  <rect width="64" height="64" rx="14" fill="#0a6db4"/>
+  <path d="M18 17h29v8H27v5h17v8H27v5h20v8H18z" fill="#fff"/>
+  <circle cx="48" cy="17" r="5" fill="#a2cbe4"/>
+</svg>

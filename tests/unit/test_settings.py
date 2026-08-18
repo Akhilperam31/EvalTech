@@ -38,3 +38,15 @@ class ConfigTests(unittest.TestCase):
                     configured_path,
                 )
                 get_settings.cache_clear()
+
+    def test_openai_feedback_settings_are_loaded_without_exposing_key_in_repr(self):
+        with patch.dict(
+            os.environ,
+            {"OPENAI_API_KEY": "secret-test-key", "OPENAI_FEEDBACK_MODEL": "gpt-4o"},
+        ):
+            get_settings.cache_clear()
+            settings = get_settings()
+            self.assertEqual(settings.openai_api_key, "secret-test-key")
+            self.assertEqual(settings.openai_feedback_model, "gpt-4o")
+            self.assertNotIn("secret-test-key", repr(settings))
+            get_settings.cache_clear()

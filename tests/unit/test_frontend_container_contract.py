@@ -27,13 +27,13 @@ class FrontendContainerContractTests(unittest.TestCase):
         cls.configuration = (SOURCE_ROOT / "SectionConfiguration.jsx").read_text(
             encoding="utf-8"
         )
-        cls.evaluation = (SOURCE_ROOT / "EvaluationWorkspace.jsx").read_text(
-            encoding="utf-8"
-        )
         cls.main_evaluation_rubrics = (SOURCE_ROOT / "EvaluationRubrics.jsx").read_text(
             encoding="utf-8"
         )
-        cls.results = (SOURCE_ROOT / "EvaluationResults.jsx").read_text(
+        cls.submitted_candidates = (SOURCE_ROOT / "SubmittedCandidates.jsx").read_text(
+            encoding="utf-8"
+        )
+        cls.report_download = (SOURCE_ROOT / "EvaluationReportDownloadDialog.jsx").read_text(
             encoding="utf-8"
         )
         cls.candidates = (SOURCE_ROOT / "ProgramCandidates.jsx").read_text(
@@ -107,6 +107,8 @@ class FrontendContainerContractTests(unittest.TestCase):
         self.assertIn("!submissionMode", self.submission)
 
     def test_main_evaluation_displays_subcontainer_rubrics_not_candidates(self):
+        self.assertIn('active === "Evaluation" ? "evaluation-content" : ""', self.main)
+        self.assertIn(".submission-content.evaluation-content", self.styles)
         self.assertIn('active === "Evaluation" ? <EvaluationRubrics', self.main)
         self.assertIn('import EvaluationRubrics from "./EvaluationRubrics"', self.main)
         self.assertIn("rubric_library", self.main_evaluation_rubrics)
@@ -115,10 +117,72 @@ class FrontendContainerContractTests(unittest.TestCase):
         self.assertNotIn("<th>Evaluation target</th>", self.main_evaluation_rubrics)
         self.assertIn('className="main-evaluation-target-panel"', self.main_evaluation_rubrics)
         self.assertNotIn("<span>Rubric</span>", self.main_evaluation_rubrics)
-        self.assertIn(">Upload files</button>", self.main_evaluation_rubrics)
-        self.assertIn(">Target link</button>", self.main_evaluation_rubrics)
-        self.assertIn('type="file" accept=".ipynb,.py" multiple', self.main_evaluation_rubrics)
-        self.assertIn('type="url"', self.main_evaluation_rubrics)
+        self.assertIn('type="file" accept=".ipynb,application/x-ipynb+json" multiple', self.main_evaluation_rubrics)
+        self.assertNotIn('type="url"', self.main_evaluation_rubrics)
+        self.assertNotIn(">Target link</button>", self.main_evaluation_rubrics)
+        self.assertIn('className="main-evaluation-target-submit"', self.main_evaluation_rubrics)
+        self.assertIn("disabled={!targetReady || running}", self.main_evaluation_rubrics)
+        self.assertIn("evaluationApi.createEvaluation(section.id, selectedTarget.files)", self.main_evaluation_rubrics)
+        self.assertIn('section.settings?.folder_url_path', self.main_evaluation_rubrics)
+        self.assertIn("evaluationApi.createTargetEvaluation(section.id, configuredFolderPath)", self.main_evaluation_rubrics)
+        self.assertIn("/grade/target", self.api)
+        self.assertIn("/jobs/reports", self.api)
+        self.assertIn("getCandidateReports", self.main_evaluation_rubrics)
+        self.assertIn("mergeReports", self.main_evaluation_rubrics)
+        self.assertIn("evaluationApi.getJob(section.id, job.id", self.main_evaluation_rubrics)
+        self.assertNotIn("EvaluationResults", self.main_evaluation_rubrics)
+
+    def test_main_evaluation_lists_only_confirmed_submissions_above_report(self):
+        self.assertIn("<SubmittedCandidates", self.main_evaluation_rubrics)
+        self.assertIn(">EVALUATION REPORT</h2>", self.submitted_candidates)
+        self.assertNotIn(">Submitted candidates</h2>", self.submitted_candidates)
+        self.assertIn(">Download report</button>", self.submitted_candidates)
+        self.assertIn("evaluation_report_${sectionId}.xlsx", self.report_download)
+        self.assertIn("evaluationApi.downloadEvaluationReport", self.report_download)
+        self.assertIn('aria-labelledby="evaluation-export-title"', self.report_download)
+        self.assertIn("draggable", self.report_download)
+        self.assertIn('onDragStart=', self.report_download)
+        self.assertIn('moveField(', self.report_download)
+        self.assertIn('shiftField(', self.report_download)
+        self.assertIn('columns: selected.map((field) => field.key)', self.report_download)
+        for parameter in ("Name", "Employee ID", "Email", "LOB", "Submitted", "Evaluation Status", "Evaluation Date Time", "Comments", "Test Break", "Report", "ReEval"):
+            self.assertIn(f'label: "{parameter}"', self.report_download)
+        self.assertIn("evaluationApi.getCandidateRoster", self.submitted_candidates)
+        self.assertIn("evaluationApi.getCandidateSubmissionStatus", self.submitted_candidates)
+        self.assertIn("result?.submitted === true", self.submitted_candidates)
+        for heading in ("Name", "Employee ID", "Email", "LOB", "Submitted", "Report"):
+            self.assertIn(f"<th>{heading}</th>", self.submitted_candidates)
+        self.assertIn("<th>Submitted</th><th>Evaluation Status</th><th>Evaluation Date Time</th><th>Comments</th><th>Test Break</th><th>Report</th><th>ReEval</th><th>Email</th>", self.submitted_candidates)
+        self.assertIn('report["File Reports"]', self.submitted_candidates)
+        self.assertIn('report?.["Final Verdict"] || "Pending"', self.submitted_candidates)
+        self.assertIn("averageUseCasePercentage", self.submitted_candidates)
+        self.assertIn('return "Pending (—)"', self.submitted_candidates)
+        self.assertIn("reportDateTime(report)", self.submitted_candidates)
+        self.assertIn("reportComments(report)", self.submitted_candidates)
+        self.assertIn("if (report.Comments) return report.Comments", self.submitted_candidates)
+        self.assertIn("setSelectedComments({ candidate, report })", self.submitted_candidates)
+        self.assertIn('className="candidate-comments-button"', self.submitted_candidates)
+        self.assertIn('aria-labelledby="candidate-comments-title"', self.submitted_candidates)
+        self.assertIn("reportComments(selectedComments.report)", self.submitted_candidates)
+        self.assertNotIn("mailto:", self.submitted_candidates)
+        self.assertIn("setSelectedEmail({ candidate, report })", self.submitted_candidates)
+        self.assertIn(">EMAIL CONTENT</small>", self.submitted_candidates)
+        self.assertIn('selectedEmail.report["Email Body"]', self.submitted_candidates)
+        self.assertIn('fileReport["Test Breakdown"]', self.submitted_candidates)
+        for heading in ("Test", "Type", "Status", "Score", "Maximum", "Details"):
+            self.assertIn(f"<th>{heading}</th>", self.submitted_candidates)
+        self.assertIn("onReevaluate?.(candidate.email)", self.submitted_candidates)
+        self.assertIn("evaluationApi.reevaluateCandidate(section.id, email)", self.main_evaluation_rubrics)
+        self.assertIn("/grade/target/candidate/", self.api)
+        self.assertNotIn("<th>Updated On</th>", self.submitted_candidates)
+        self.assertIn("<b>Yes</b>", self.submitted_candidates)
+        self.assertIn("setSelectedReport(report)", self.submitted_candidates)
+        self.assertIn('role="dialog"', self.submitted_candidates)
+        self.assertIn('aria-labelledby="candidate-report-title"', self.submitted_candidates)
+        for field in ("Candidate", "Final Verdict", "Email Subject", "Email Body", "Error Cells", "Failed Items", "Failure Reasons", "Graded At", "Maximum", "Percentage", "Reference Solution", "Score"):
+            self.assertIn(f'"{field}"', self.submitted_candidates)
+        self.assertIn("reports={mergeReports(", self.main_evaluation_rubrics)
+        self.assertIn("programId={submissionProgramId}", self.main)
 
     def test_programs_and_sections_are_loaded_from_the_grader_api(self):
         self.assertNotIn("evaltech-program-containers", self.workspace)
@@ -134,10 +198,11 @@ class FrontendContainerContractTests(unittest.TestCase):
         ):
             self.assertIn(call, self.workspace)
         self.assertIn(
-            '["Info", "Data", "Hands on Files", "Eval Parameters", "New Evaluation"]',
+            '["Info", "Data", "Hands on Files", "Eval Parameters"]',
             self.workspace,
         )
-        self.assertIn('from "./EvaluationWorkspace"', self.workspace)
+        self.assertNotIn("New Evaluation", self.workspace)
+        self.assertNotIn('from "./EvaluationWorkspace"', self.workspace)
 
     def test_api_client_uses_encoded_hierarchy_scoped_routes(self):
         expected_routes = (
@@ -167,6 +232,25 @@ class FrontendContainerContractTests(unittest.TestCase):
         self.assertIn("setConfigurationDraft(emptyConfiguration(updated))", self.workspace)
         self.assertIn("configuration saved", self.workspace)
 
+    def test_rubric_editor_imports_yaml_into_all_editable_fields(self):
+        self.assertIn('request("/api/rubrics/parse"', self.api)
+        self.assertIn('accept=".yaml,.yml,application/x-yaml,text/yaml"', self.configuration)
+        self.assertIn("Import rubric YAML", self.configuration)
+        self.assertIn("evaluationApi.parseRubric(file)", self.configuration)
+        self.assertIn("imported.hands_on_file || current.handsOnFile", self.configuration)
+        self.assertIn('Object.hasOwn(imported, "dataset")', self.configuration)
+        for field in (
+            "pass_percentage",
+            "timeout_seconds",
+            "hands_on_file",
+            "dataset",
+            "graph_tests",
+            "hidden_tests",
+            "active_rubric_id",
+            "rubric_library",
+        ):
+            self.assertIn(field, self.configuration)
+
     def test_data_reference_and_rubric_screens_have_the_requested_semantics(self):
         self.assertIn("Optional supporting files", self.configuration)
         self.assertIn('type="file" multiple', self.configuration)
@@ -190,7 +274,11 @@ class FrontendContainerContractTests(unittest.TestCase):
         self.assertIn('className="program-hands-overview"', self.configuration)
         self.assertNotIn("Published Hands On files", self.configuration)
         self.assertIn("Accepted formats", self.configuration)
-        self.assertIn(">Remove</button>", self.configuration)
+        self.assertIn('file ? "Remove" : "Delete"', self.configuration)
+        self.assertIn("removingReference", self.configuration)
+        self.assertIn("removeReference(name)", self.configuration)
+        self.assertIn("evaluationApi.deleteReference", self.workspace)
+        self.assertIn("/references/", self.api)
         self.assertNotIn('aria-hidden="true">HF', self.configuration)
         self.assertNotIn('accept=".yaml,.yml,text/yaml,application/x-yaml"', self.configuration)
         self.assertIn(">Rubrics<", self.configuration)
@@ -232,23 +320,19 @@ class FrontendContainerContractTests(unittest.TestCase):
         self.assertIn("canSaveConfiguration", self.configuration)
         self.assertIn("disabled={publishing || !canSaveConfiguration}", self.configuration)
 
-    def test_new_evaluation_uploads_only_candidates_and_polls_the_scoped_job(self):
-        self.assertIn('accept=".ipynb,.py" multiple', self.evaluation)
-        self.assertIn("evaluationApi.createEvaluation(section.id, candidates)", self.evaluation)
-        self.assertIn("evaluationApi.getJob(section.id, job.id", self.evaluation)
-        self.assertIn("window.setTimeout(poll, 1000)", self.evaluation)
+    def test_main_evaluation_uploads_only_candidates_and_polls_the_scoped_job(self):
+        self.assertIn('accept=".ipynb,application/x-ipynb+json" multiple', self.main_evaluation_rubrics)
+        self.assertIn("evaluationApi.createEvaluation(section.id, selectedTarget.files)", self.main_evaluation_rubrics)
+        self.assertIn("evaluationApi.getJob(section.id, job.id", self.main_evaluation_rubrics)
+        self.assertIn("window.setTimeout(poll, 1000)", self.main_evaluation_rubrics)
         self.assertIn('form.append("candidates", file)', self.api)
-        self.assertNotIn('form.append("reference"', self.evaluation)
-        self.assertNotIn('form.append("rubric"', self.evaluation)
-        self.assertIn('job.status !== "running"', self.evaluation)
-        self.assertIn('job.status !== "complete"', self.results)
+        self.assertNotIn('form.append("reference"', self.main_evaluation_rubrics)
+        self.assertNotIn('form.append("rubric"', self.main_evaluation_rubrics)
+        self.assertIn('job.status !== "running"', self.main_evaluation_rubrics)
 
-    def test_evaluation_results_and_excel_candidate_roster_remain_real(self):
-        self.assertIn("Latest results", self.results)
-        self.assertIn("Export results", self.results)
-        self.assertIn("Test breakdown", self.results)
-        self.assertIn("Object.keys(row", self.results)
-        self.assertIn("candidate_results_${stamp}.csv", self.results)
+    def test_excel_candidate_roster_remains_real(self):
+        self.assertNotIn("EVALUATION REPORT", self.main_evaluation_rubrics)
+        self.assertNotIn("Latest results", self.main_evaluation_rubrics)
         self.assertIn("SubmissionManagement", self.candidates)
         self.assertIn(
             'const REQUIRED_HEADERS = ["Name", "Employee ID", "Email", "LOB"]',
@@ -295,12 +379,12 @@ class FrontendContainerContractTests(unittest.TestCase):
             "mutationEpoch",
             "requestEpoch",
         ):
-            source = self.workspace if epoch != "requestEpoch" else self.evaluation
+            source = self.workspace if epoch != "requestEpoch" else self.main_evaluation_rubrics
             self.assertIn(epoch, source)
         self.assertIn("AbortController", self.workspace)
-        self.assertIn("AbortController", self.evaluation)
+        self.assertIn("AbortController", self.main_evaluation_rubrics)
         self.assertIn("isAbortError", self.workspace)
-        self.assertIn("isAbortError", self.evaluation)
+        self.assertIn("isAbortError", self.main_evaluation_rubrics)
 
     def test_create_dialogs_and_destructive_actions_are_accessible_and_guarded(self):
         self.assertGreaterEqual(self.workspace.count('role="dialog"'), 2)

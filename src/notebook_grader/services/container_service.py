@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import unicodedata
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ from pathlib import Path
 from ..config.settings import Settings
 from ..domain.models import ContainerRecord
 from ..repositories.container_repository import (
+    ContainerIntegrityError,
     ContainerNotFoundError,
     ContainerRepository,
 )
@@ -366,23 +368,48 @@ class ContainerService:
         max_candidates: int | None = None,
         worker_count: int | None = None,
         folder_url_path: str | None = None,
+        merge_references: bool = False,
     ) -> ContainerRecord:
         """Validate and atomically publish a configuration, reusing omitted assets."""
+        stored_snapshot = self.repository.get(container_id)
         current_snapshot = self.get(container_id)
-        if current_snapshot is None:
+        if current_snapshot is None or stored_snapshot is None:
             raise ContainerNotFoundError(container_id)
+        base_revision = int(stored_snapshot.get("revision", 0))
         if is_container_configured(current_snapshot) and (
-            reference is None or rubric is None or datasets is None
+            reference is None or rubric is None or datasets is None or merge_references
         ):
             existing_reference, existing_rubric, existing_datasets = self.repository.load_assets(container_id)
+            existing_references = self.repository.load_references(container_id)
             if reference is None:
-                existing_references = self.repository.load_references(container_id)
                 references = list(existing_references.items())
                 reference = existing_reference
+            elif merge_references:
+                uploaded_references = references or [reference]
+                uploaded_keys = {
+                    artifact_filename_key(safe_artifact_filename(name))
+                    for name, _content in uploaded_references
+                }
+                references = [
+                    *uploaded_references,
+                    *(
+                        (name, content)
+                        for name, content in existing_references.items()
+                        if artifact_filename_key(name) not in uploaded_keys
+                    ),
+                ]
             if rubric is None:
                 rubric = existing_rubric
             if datasets is None:
                 datasets = list(existing_datasets.items())
+        elif reference is None and stored_snapshot.get("reference_filename"):
+            retained_reference, retained_references, retained_datasets = (
+                self.repository.load_retained_assets(container_id)
+            )
+            reference = retained_reference
+            references = list(retained_references.items())
+            if datasets is None:
+                datasets = list(retained_datasets.items())
         if reference is None:
             raise ContainerValidationError("Choose at least one Hands On file")
         if rubric is None:
@@ -449,6 +476,24 @@ class ContainerService:
             normalized_dataset_keys.add(key)
 
         normalized_rubric = load_rubric_from_bytes(rubric[1])
+        configured_rubrics = normalized_rubric.get("rubric_library") or [normalized_rubric]
+        for configured_rubric in configured_rubrics:
+            linked_name = str(configured_rubric.get("hands_on_file") or "").strip()
+            if not linked_name:
+                if len(configured_rubrics) > 1:
+                    raise ContainerValidationError(
+                        f'Rubric "{configured_rubric.get("name") or "Unnamed rubric"}" '
+                        "must select a Hands On file"
+                    )
+                continue
+            if not any(
+                artifact_filename_key(name) == artifact_filename_key(linked_name)
+                for name in normalized_references
+            ):
+                raise ContainerValidationError(
+                    f'Hands On file "{linked_name}" selected by rubric '
+                    f'"{configured_rubric.get("name") or "Unnamed rubric"}" is not uploaded'
+                )
         requested_reference = str(normalized_rubric.get("hands_on_file") or "").strip()
         if requested_reference:
             selected_reference = next(
@@ -536,7 +581,7 @@ class ContainerService:
                     "worker_count": container_workers,
                     "folder_url_path": clean_folder_url_path,
                 },
-                "revision": int(current.get("revision", 0)) + 1,
+                "revision": base_revision + 1,
             }
             record.pop("subcontainer_count", None)
             configured = self.repository.configure(
@@ -568,6 +613,104 @@ class ContainerService:
         )
         return reference, load_rubric_from_bytes(rubric_bytes), datasets
 
+    def load_evaluation_matrix(
+        self, container_id: str
+    ) -> tuple[list[tuple[dict, tuple[str, bytes]]], dict[str, bytes]]:
+        """Return every configured rubric paired with its Hands On reference."""
+        container = self.get(container_id)
+        if container is None:
+            raise ContainerNotFoundError(container_id)
+        self._ensure_evaluation_target(container)
+        if not is_container_configured(container):
+            raise ContainerNotConfiguredError("Container is not configured")
+        primary, (_rubric_name, rubric_bytes), datasets = self.repository.load_assets(
+            container_id
+        )
+        references = self.repository.load_references(container_id)
+        root_rubric = load_rubric_from_bytes(rubric_bytes)
+        rubrics = root_rubric.get("rubric_library") or [root_rubric]
+        reference_by_key = {
+            artifact_filename_key(name): (name, content)
+            for name, content in references.items()
+        }
+        matrix: list[tuple[dict, tuple[str, bytes]]] = []
+        for rubric in rubrics:
+            requested = str(rubric.get("hands_on_file") or "").strip()
+            if requested:
+                reference = reference_by_key.get(artifact_filename_key(requested))
+                if reference is None:
+                    raise ContainerIntegrityError(
+                        f'Hands On file for rubric "{rubric.get("name") or "Unnamed rubric"}" is missing'
+                    )
+            elif len(rubrics) == 1:
+                reference = primary
+            else:
+                raise ContainerValidationError(
+                    f'Rubric "{rubric.get("name") or "Unnamed rubric"}" must select a Hands On file'
+                )
+            matrix.append(({
+                **rubric,
+                "hands_on_file": requested or reference[0],
+            }, reference))
+        return matrix, datasets
+
+    def delete_rubric(self, container_id: str, rubric_id: str) -> ContainerRecord:
+        """Immediately persist rubric removal, retaining non-rubric configuration assets."""
+        clean_id = str(rubric_id or "").strip()
+        if not clean_id:
+            raise ContainerValidationError("Rubric id is required")
+        with self.operation():
+            current = self.ensure_configuration_target(container_id)
+            if not is_container_configured(current):
+                raise ContainerValidationError("Container has no rubrics")
+            _reference, (rubric_filename, rubric_bytes), _datasets = (
+                self.repository.load_assets(container_id)
+            )
+            root = load_rubric_from_bytes(rubric_bytes)
+            rubrics = root.get("rubric_library") or [root]
+            if not any(str(item.get("id") or "") == clean_id for item in rubrics):
+                raise ContainerValidationError("Rubric not found")
+            remaining = [
+                item for item in rubrics
+                if str(item.get("id") or "") != clean_id
+            ]
+            if not remaining:
+                self.repository.clear_rubric(
+                    container_id,
+                    updated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                )
+                updated = self.get(container_id)
+                if updated is None:
+                    raise ContainerNotFoundError(container_id)
+                return updated
+
+            active_id = str(root.get("active_rubric_id") or "")
+            active = next(
+                (item for item in remaining if str(item.get("id") or "") == active_id),
+                remaining[-1],
+            )
+
+            def definition(item: dict) -> dict:
+                return {
+                    key: value
+                    for key, value in item.items()
+                    if key not in {"active_rubric_id", "rubric_library"}
+                }
+
+            document = {
+                **definition(active),
+                "active_rubric_id": str(active.get("id") or ""),
+                "rubric_library": [definition(item) for item in remaining],
+            }
+            settings = current.get("settings", {})
+            return self.configure(
+                container_id,
+                rubric=(rubric_filename, json.dumps(document, indent=2).encode("utf-8")),
+                max_candidates=int(settings.get("max_candidates", self.settings.max_candidates)),
+                worker_count=int(settings.get("worker_count", self.settings.default_grade_workers)),
+                folder_url_path=str(settings.get("folder_url_path", "")),
+            )
+
     def delete_dataset(self, container_id: str, filename: str) -> ContainerRecord:
         """Publish a new immutable revision without one active dataset."""
         with self.operation():
@@ -594,6 +737,78 @@ class ContainerService:
                 reference=reference,
                 rubric=rubric_payload,
                 datasets=remaining,
+                max_candidates=int(settings.get("max_candidates", self.settings.max_candidates)),
+                worker_count=int(settings.get("worker_count", self.settings.default_grade_workers)),
+                folder_url_path=str(settings.get("folder_url_path", "")),
+            )
+
+    def delete_reference(self, container_id: str, filename: str) -> ContainerRecord:
+        """Publish a new immutable revision without one Hands On file."""
+        with self.operation():
+            current = self.ensure_configuration_target(container_id)
+            target_key = artifact_filename_key(safe_artifact_filename(filename))
+            if not is_container_configured(current):
+                reference_name = next(
+                    (
+                        name for name in current.get("reference_filenames", [])
+                        if artifact_filename_key(name) == target_key
+                    ),
+                    None,
+                )
+                if reference_name is None:
+                    raise ContainerValidationError("Hands On file not found")
+                self.repository.remove_retained_reference(
+                    container_id,
+                    reference_name,
+                    updated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                )
+                updated = self.get(container_id)
+                if updated is None:
+                    raise ContainerNotFoundError(container_id)
+                return updated
+            primary_reference, rubric_payload, datasets = self.repository.load_assets(container_id)
+            references = self.repository.load_references(container_id)
+            reference_name = next(
+                (name for name in references if artifact_filename_key(name) == target_key),
+                None,
+            )
+            if reference_name is None:
+                raise ContainerValidationError("Hands On file not found")
+            if len(references) == 1:
+                raise ContainerValidationError(
+                    "At least one Hands On file is required. Upload another file before deleting this one"
+                )
+
+            rubric = load_rubric_from_bytes(rubric_payload[1])
+            linked_rubrics = [rubric, *(rubric.get("rubric_library") or [])]
+            linked = next(
+                (
+                    item.get("name") or "Unnamed rubric"
+                    for item in linked_rubrics
+                    if artifact_filename_key(str(item.get("hands_on_file") or "")) == target_key
+                ),
+                None,
+            )
+            if linked:
+                raise ContainerValidationError(
+                    f'Hands On file is used by rubric "{linked}". Update or delete that rubric first'
+                )
+
+            remaining = {
+                name: content for name, content in references.items() if name != reference_name
+            }
+            next_primary_name = (
+                primary_reference[0]
+                if primary_reference[0] in remaining
+                else next(iter(remaining))
+            )
+            settings = current.get("settings", {})
+            return self.configure(
+                container_id,
+                reference=(next_primary_name, remaining[next_primary_name]),
+                references=list(remaining.items()),
+                rubric=rubric_payload,
+                datasets=list(datasets.items()),
                 max_candidates=int(settings.get("max_candidates", self.settings.max_candidates)),
                 worker_count=int(settings.get("worker_count", self.settings.default_grade_workers)),
                 folder_url_path=str(settings.get("folder_url_path", "")),

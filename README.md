@@ -136,9 +136,9 @@ SUBCONTAINER_ID='<returned-subcontainer-id>'
 curl -X PUT "http://127.0.0.1:8000/api/containers/${SUBCONTAINER_ID}/configuration" \
   -F 'max_candidates=50' \
   -F 'worker_count=2' \
-  -F 'reference=@notebooks/customer_churn_eda_reference.ipynb' \
-  -F 'rubric=@rubrics/customer_churn_eda.yaml' \
-  -F 'datasets=@data/customer_churn.csv'
+  -F 'reference=@/path/to/hands_on_reference.ipynb' \
+  -F 'rubric=@/path/to/rubric.yaml' \
+  -F 'datasets=@/path/to/optional_dataset.csv'
 ```
 
 Then submit candidates:

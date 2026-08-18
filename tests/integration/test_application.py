@@ -59,9 +59,12 @@ class ApplicationFactoryTests(unittest.TestCase):
         self.assertIn("/api/containers/{container_id}", routes)
         self.assertIn("/api/containers/{parent_id}/subcontainers", routes)
         self.assertIn("/api/containers/{container_id}/grade", routes)
+        self.assertIn("/api/containers/{container_id}/grade/target", routes)
         self.assertIn("/api/containers/{container_id}/jobs", routes)
         self.assertIn("/api/containers/{container_id}/jobs/{job_id}", routes)
+        self.assertIn("/api/containers/{container_id}/jobs/reports", routes)
         self.assertIn("/api/rubrics/default", routes)
+        self.assertIn("/api/rubrics/parse", routes)
 
     def test_factory_uses_isolated_repository(self):
         from notebook_grader.config.settings import Settings

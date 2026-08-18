@@ -1,6 +1,11 @@
 import unittest
 
-from notebook_grader.services.rubric_service import RubricError, load_rubric_from_bytes
+from notebook_grader.services.rubric_service import (
+    DEFAULT_RUBRIC_PATH,
+    RubricError,
+    load_rubric_from_bytes,
+    load_rubric_from_path,
+)
 
 
 def rubric_with(overrides: str) -> bytes:
@@ -20,6 +25,16 @@ hidden_tests:
 
 
 class RubricValidationTests(unittest.TestCase):
+    def test_default_rubric_is_a_valid_downloadable_starter(self):
+        rubric = load_rubric_from_path(DEFAULT_RUBRIC_PATH)
+        expressions = " ".join(test["expression"] for test in rubric["hidden_tests"])
+
+        self.assertEqual(rubric["hidden_points"], 80.0)
+        self.assertEqual(rubric["total_points"], 100.0)
+        self.assertEqual(rubric["name"], "Diabetes Linear Regression")
+        self.assertIn("isna", expressions)
+        self.assertIn("mean_squared_error", expressions)
+
     def test_preserves_rubric_asset_associations(self):
         rubric = load_rubric_from_bytes(
             rubric_with("hands_on_file: solution.ipynb\ndataset: input.csv\n")

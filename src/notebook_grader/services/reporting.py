@@ -20,14 +20,23 @@ def join_reference_blocks(blocks: list[str]) -> str:
     )
 
 
-def build_email_fields(candidate, percentage, verdict, error_cells, failure_reasons, ref_blocks):
+def build_email_fields(
+    candidate,
+    percentage,
+    verdict,
+    error_cells,
+    failure_reasons,
+    ref_blocks,
+    signature_name="Grading Team",
+):
     """Build mail-merge fields for a candidate's grading result."""
     subject = f"Notebook grading feedback — {Path(str(candidate)).name}"
     has_issues = bool((error_cells or "").strip() or ref_blocks)
     if verdict == "Passed" and not has_issues:
         body = (
             f"Hi,\n\nYour submission ({Path(str(candidate)).name}) passed automated grading "
-            f"with a score of {percentage}%.\n\nRegards,\nGrading Team\n"
+            f"with a score of {percentage}%.\n\nRegards,\n**{signature_name}**\n"
+            "AI & GenAI Talent Transformation\nCTO & Ecosystem\n"
         )
         return subject, body
 
@@ -72,7 +81,11 @@ def build_email_fields(candidate, percentage, verdict, error_cells, failure_reas
             "",
             join_reference_blocks(ref_blocks),
             "",
-            "Please fix these cells using the reference above, re-run all notebook cells, and resubmit.",
+            "Please fix the identified cells based on the reference solution provided above "
+            "and re-run all cells in the notebook.",
+            "",
+            "**Note:** There is no need to resubmit the notebook, as the submission has "
+            "already been evaluated.",
         ])
     elif "HEADING MISTAKE" in (error_cells or ""):
         lines.append(
@@ -81,7 +94,14 @@ def build_email_fields(candidate, percentage, verdict, error_cells, failure_reas
         )
     else:
         lines.append("See the grading report for more detail.")
-    lines.extend(["", "Regards,", "Grading Team", ""])
+    lines.extend([
+        "",
+        "Regards,",
+        f"**{signature_name}**",
+        "AI & GenAI Talent Transformation",
+        "CTO & Ecosystem",
+        "",
+    ])
     return subject, "\n".join(lines)
 
 
@@ -163,7 +183,14 @@ def _collect_failure(item, row):
         item["Error Cells"].append(question)
 
 
-def _finalize_candidate(candidate, item, execution_errors, pass_percentage, reference_nb):
+def _finalize_candidate(
+    candidate,
+    item,
+    execution_errors,
+    pass_percentage,
+    reference_nb,
+    signature_name,
+):
     percentage = item["Score"] / item["Maximum"] * 100 if item["Maximum"] else 0
     item["Score"] = round(item["Score"], 2)
     item["Maximum"] = round(item["Maximum"], 2)
@@ -200,12 +227,18 @@ def _finalize_candidate(candidate, item, execution_errors, pass_percentage, refe
     item["Reference Solution"] = join_reference_blocks(ref_blocks)
     item["Email Subject"], item["Email Body"] = build_email_fields(
         candidate, item["Percentage"], item["Final Verdict"], item["Error Cells"],
-        item["Failure Reasons"], ref_blocks,
+        item["Failure Reasons"], ref_blocks, signature_name,
     )
     return item
 
 
-def summarize(details, execution_errors, pass_percentage, reference_nb=None):
+def summarize(
+    details,
+    execution_errors,
+    pass_percentage,
+    reference_nb=None,
+    signature_name="Grading Team",
+):
     """Build one export-ready summary row per candidate."""
     grouped = {}
     for row in details:
@@ -214,7 +247,14 @@ def summarize(details, execution_errors, pass_percentage, reference_nb=None):
         item["Maximum"] += row["Max Score"]
         _collect_failure(item, row)
     summary = [
-        _finalize_candidate(candidate, item, execution_errors, pass_percentage, reference_nb)
+        _finalize_candidate(
+            candidate,
+            item,
+            execution_errors,
+            pass_percentage,
+            reference_nb,
+            signature_name,
+        )
         for candidate, item in grouped.items()
     ]
     return sorted(summary, key=lambda row: row["Candidate"].lower())

@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { evaluationApi, isAbortError } from "./api";
-import EvaluationWorkspace from "./EvaluationWorkspace";
 import ProgramCandidates from "./ProgramCandidates";
 import SectionConfiguration from "./SectionConfiguration";
 
-const sectionFeatures = ["Info", "Data", "Hands on Files", "Eval Parameters", "New Evaluation"];
+const sectionFeatures = ["Info", "Data", "Hands on Files", "Eval Parameters"];
 
 const routeFromLocation = () => {
   const child = window.location.pathname.match(/^\/containers\/([^/]+)\/subcontainers\/([^/]+)\/?$/);
@@ -142,6 +141,8 @@ export default function ProgramsWorkspace({ notify }) {
   const [configurationError, setConfigurationError] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [removingDataset, setRemovingDataset] = useState("");
+  const [removingReference, setRemovingReference] = useState("");
+  const [removingRubric, setRemovingRubric] = useState("");
   const [uploadingDatasets, setUploadingDatasets] = useState(false);
   const selectedProgramRef = useRef(selectedProgramId);
   const selectedSectionRef = useRef(selectedSectionId);
@@ -445,7 +446,7 @@ export default function ProgramsWorkspace({ notify }) {
       sectionsRef.current = nextSections;
       setSections(nextSections);
       setConfigurationDraft(emptyConfiguration(updated));
-      setFeature("New Evaluation");
+      setFeature("Eval Parameters");
       notify?.(`${updated.name} configuration saved`);
     } catch (reason) {
       if (epoch === mutationEpoch.current && !isAbortError(reason)) setConfigurationError(reason.message || "Unable to publish the configuration.");
@@ -472,6 +473,50 @@ export default function ProgramsWorkspace({ notify }) {
       if (epoch === mutationEpoch.current && !isAbortError(reason)) setConfigurationError(reason.message || "Unable to delete the dataset.");
     } finally {
       if (epoch === mutationEpoch.current) setRemovingDataset("");
+    }
+  };
+
+  const deleteActiveReference = async (filename) => {
+    const sectionId = selectedSectionRef.current;
+    const programId = selectedProgramRef.current;
+    if (!sectionId || removingReference || !window.confirm(`Delete Hands On file “${filename}”?`)) return;
+    const epoch = ++mutationEpoch.current;
+    setRemovingReference(filename);
+    setConfigurationError("");
+    try {
+      const updated = await evaluationApi.deleteReference(sectionId, filename);
+      if (epoch !== mutationEpoch.current || sectionId !== selectedSectionRef.current || programId !== selectedProgramRef.current) return;
+      const nextSections = sectionsRef.current.map((item) => item.id === updated.id ? updated : item);
+      sectionsRef.current = nextSections;
+      setSections(nextSections);
+      setConfigurationDraft(emptyConfiguration(updated));
+      notify?.(`${filename} deleted`);
+    } catch (reason) {
+      if (epoch === mutationEpoch.current && !isAbortError(reason)) setConfigurationError(reason.message || "Unable to delete the Hands On file.");
+    } finally {
+      if (epoch === mutationEpoch.current) setRemovingReference("");
+    }
+  };
+
+  const deleteActiveRubric = async (rubricId, rubricName) => {
+    const sectionId = selectedSectionRef.current;
+    const programId = selectedProgramRef.current;
+    if (!sectionId || removingRubric) return;
+    const epoch = ++mutationEpoch.current;
+    setRemovingRubric(rubricId);
+    setConfigurationError("");
+    try {
+      const updated = await evaluationApi.deleteRubric(sectionId, rubricId);
+      if (epoch !== mutationEpoch.current || sectionId !== selectedSectionRef.current || programId !== selectedProgramRef.current) return;
+      const nextSections = sectionsRef.current.map((item) => item.id === updated.id ? updated : item);
+      sectionsRef.current = nextSections;
+      setSections(nextSections);
+      setConfigurationDraft(emptyConfiguration(updated));
+      notify?.(`${rubricName || "Rubric"} deleted`);
+    } catch (reason) {
+      if (epoch === mutationEpoch.current && !isAbortError(reason)) setConfigurationError(reason.message || "Unable to delete the rubric.");
+    } finally {
+      if (epoch === mutationEpoch.current) setRemovingRubric("");
     }
   };
 
@@ -518,7 +563,7 @@ export default function ProgramsWorkspace({ notify }) {
               <button className={!selectedSectionId && programView === "info" ? "active" : ""} onClick={() => chooseParentView("info")}>Program Info</button>
               {sections.map((item) => <div className="subcontainer-navigation" key={item.id}>
                 <button className={selectedSectionId === item.id ? "active container-button" : "container-button"} onClick={() => chooseSection(item.id, "Info")}><span>{item.name}</span>{item.is_default ? <small>Default</small> : null}</button>
-                {selectedSectionId === item.id ? <div>{sectionFeatures.map((name) => <button key={name} className={feature === name ? "active" : ""} onClick={() => setFeature(name)} disabled={name === "New Evaluation" && !item.configured}>{name}</button>)}</div> : null}
+                {selectedSectionId === item.id ? <div>{sectionFeatures.map((name) => <button key={name} className={feature === name ? "active" : ""} onClick={() => setFeature(name)}>{name}</button>)}</div> : null}
               </div>)}
             </nav> : null}
           </div>)}
@@ -539,8 +584,7 @@ export default function ProgramsWorkspace({ notify }) {
         {!loadingProgram && selectedProgram && !currentSection && programView === "candidates" ? <ProgramCandidates programId={selectedProgram.id} /> : null}
         {!loadingProgram && selectedProgram && !currentSection && programView === "info" ? <IdentityForm id="program-identity-form" kind="Program" draft={programDraft} setDraft={setProgramDraft} submit={() => updateIdentity(selectedProgram, programDraft, "Program")} /> : null}
         {!loadingProgram && currentSection && feature === "Info" ? <IdentityForm id="section-identity-form" kind="Section" draft={sectionDraft} setDraft={setSectionDraft} submit={() => updateIdentity(currentSection, sectionDraft, "Section")} /> : null}
-        {!loadingProgram && currentSection && ["Data", "Hands on Files", "Eval Parameters"].includes(feature) ? <SectionConfiguration key={`${currentSection.id}:${feature}`} feature={feature} section={currentSection} draft={configurationDraft} setDraft={setConfigurationDraft} publish={publishConfiguration} publishing={publishing} error={configurationError} removeDataset={deleteActiveDataset} removingDataset={removingDataset} uploadDatasets={uploadActiveDatasets} uploadingDatasets={uploadingDatasets} /> : null}
-        {!loadingProgram && currentSection && feature === "New Evaluation" ? <EvaluationWorkspace key={currentSection.id} section={currentSection} notify={notify} /> : null}
+        {!loadingProgram && currentSection && ["Data", "Hands on Files", "Eval Parameters"].includes(feature) ? <SectionConfiguration key={`${currentSection.id}:${feature}`} feature={feature} section={currentSection} draft={configurationDraft} setDraft={setConfigurationDraft} publish={publishConfiguration} publishing={publishing} error={configurationError} removeDataset={deleteActiveDataset} removingDataset={removingDataset} removeReference={deleteActiveReference} removingReference={removingReference} removeRubric={deleteActiveRubric} removingRubric={removingRubric} uploadDatasets={uploadActiveDatasets} uploadingDatasets={uploadingDatasets} /> : null}
       </div>
     </section>
     {creatingProgram ? <CreateProgramModal close={() => setCreatingProgram(false)} save={createProgram} /> : null}

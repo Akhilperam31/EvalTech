@@ -383,7 +383,7 @@ function App() {
             </>
           )}
         </header>
-        <div className={`content ${active === "Home" ? "home-content" : ""} ${active === "Programs" ? "program-content" : ""} ${isSubmissionWorkspace ? "submission-content" : ""}`}>
+        <div className={`content ${active === "Home" ? "home-content" : ""} ${active === "Programs" ? "program-content" : ""} ${isSubmissionWorkspace ? "submission-content" : ""} ${active === "Evaluation" ? "evaluation-content" : ""}`}>
           {active === "Programs" ? (
             <ProgramsWorkspace notify={notify} />
           ) : isSubmissionWorkspace ? (
@@ -396,7 +396,7 @@ function App() {
               {!submissionProgramsError && !submissionProgramsLoading && submissionProgramId && submissionSectionsLoading ? <div className="submission-page-state" role="status">Loading Subcontainers…</div> : null}
               {!submissionProgramsError && !submissionProgramsLoading && submissionProgramId && !submissionSectionsLoading && !submissionSectionsError && !submissionSectionId ? <div className="submission-page-state">{submissionSections.length ? `Select a Subcontainer to display ${active === "Evaluation" ? "its rubrics" : "the candidate list"}.` : "Create a Subcontainer to continue."}</div> : null}
               {!submissionProgramsError && !submissionProgramsLoading && submissionProgramId && !submissionSectionsLoading && !submissionSectionsError && submissionSectionId && active === "Submission Management" ? <ProgramCandidates key={`${submissionProgramId}:${submissionSectionId}`} programId={submissionProgramId} sectionId={submissionSectionId} submissionMode submissionCheck={submissionCheck} /> : null}
-              {!submissionProgramsError && !submissionProgramsLoading && submissionProgramId && !submissionSectionsLoading && !submissionSectionsError && selectedEvaluationSection && active === "Evaluation" ? <EvaluationRubrics section={selectedEvaluationSection} /> : null}
+              {!submissionProgramsError && !submissionProgramsLoading && submissionProgramId && !submissionSectionsLoading && !submissionSectionsError && selectedEvaluationSection && active === "Evaluation" ? <EvaluationRubrics programId={submissionProgramId} section={selectedEvaluationSection} /> : null}
             </section>
           ) : (
             <>

@@ -1,3 +1,7 @@
+import { useRef, useState } from "react";
+
+import { evaluationApi } from "./api";
+
 const artifactName = (section, kind) => {
   const artifact = section?.artifacts?.[kind] || section?.[kind];
   if (typeof artifact === "string") return artifact;
@@ -96,14 +100,65 @@ const freshRubricDefinition = (section, handsOnFile = artifactName(section, "ref
 });
 
 function RubricEditor({ draft, setDraft, section, close, save }) {
+  const importInput = useRef(null);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState("");
   const definition = draft.rubricDefinition;
   if (!definition) return null;
-  const handsOnFiles = [...new Set([...(draft.references || []).map((file) => file.name), ...referenceNames(section)])];
-  const datasets = [...new Set([...(draft.datasets || []).map((file) => file.name), ...datasetNames(section)])];
+  const handsOnFiles = [...new Set([...(draft.references || []).map((file) => file.name), ...referenceNames(section), definition.handsOnFile].filter(Boolean))];
+  const datasets = [...new Set([...(draft.datasets || []).map((file) => file.name), ...datasetNames(section), definition.dataset].filter(Boolean))];
+
+  const importRubric = async (file) => {
+    if (!file) return;
+    setImporting(true);
+    setImportError("");
+    try {
+      const payload = await evaluationApi.parseRubric(file);
+      const document = payload?.rubric || {};
+      const library = Array.isArray(document.rubric_library) ? document.rubric_library : [];
+      const imported = library.find((item) => item?.id === document.active_rubric_id) || document;
+      const graph = imported.graph_tests || {};
+      const hiddenTests = Array.isArray(imported.hidden_tests) ? imported.hidden_tests : [];
+      updateRubricDefinition(setDraft, (current) => ({
+        ...current,
+        name: String(imported.name ?? current.name ?? "Custom rubric"),
+        description: String(imported.description ?? current.description ?? ""),
+        passPercentage: String(imported.pass_percentage ?? current.passPercentage ?? 70),
+        timeoutSeconds: String(imported.timeout_seconds ?? current.timeoutSeconds ?? 120),
+        handsOnFile: String(imported.hands_on_file || current.handsOnFile || ""),
+        dataset: Object.hasOwn(imported, "dataset")
+          ? String(imported.dataset || "")
+          : String(current.dataset || ""),
+        graphEnabled: Object.hasOwn(graph, "enabled")
+          ? graph.enabled === true
+          : current.graphEnabled,
+        graphPoints: String(graph.max_points ?? current.graphPoints ?? 20),
+        graphThreshold: String(graph.pass_threshold ?? current.graphThreshold ?? 0.45),
+        criteria: hiddenTests.map((item, index) => ({
+          id: `criterion-${Date.now()}-${index}`,
+          name: String(item?.name || ""),
+          points: String(item?.points ?? 0),
+          expression: String(item?.expression || ""),
+        })),
+      }));
+    } catch (error) {
+      setImportError(error.message || "Unable to import this rubric YAML file.");
+    } finally {
+      setImporting(false);
+      if (importInput.current) importInput.current.value = "";
+    }
+  };
+
   return <div className="rubric-editor-layer" role="presentation">
     <section className="rubric-editor-modal" role="dialog" aria-modal="true" aria-labelledby="rubric-editor-title">
       <header><div><small>RUBRIC CRITERIA</small><h3 id="rubric-editor-title">{definition.name || "New rubric"}</h3><p>Create the rules evaluated against the candidate notebook.</p></div><button type="button" onClick={close} aria-label="Close rubric editor">×</button></header>
       <div className="rubric-editor-body">
+        <div className="rubric-editor-import">
+          <div><strong>Import rubric YAML</strong><span>Upload a .yaml or .yml file to automatically fill every field below.</span></div>
+          <input ref={importInput} type="file" accept=".yaml,.yml,application/x-yaml,text/yaml" onChange={(event) => void importRubric(event.target.files?.[0])} />
+          <button type="button" disabled={importing} onClick={() => importInput.current?.click()}>{importing ? "Importing…" : "Upload YAML"}</button>
+        </div>
+        {importError ? <div className="rubric-editor-import-error" role="alert">{importError}</div> : null}
         <div className="program-rubric-metadata">
           <label><span>Rubric name</span><input autoFocus maxLength="120" value={definition.name} onChange={(event) => updateRubricDefinition(setDraft, { name: event.target.value })} /></label>
           <label><span>Description</span><input maxLength="500" value={definition.description} onChange={(event) => updateRubricDefinition(setDraft, { description: event.target.value })} /></label>
@@ -136,7 +191,7 @@ function RubricEditor({ draft, setDraft, section, close, save }) {
   </div>;
 }
 
-export default function SectionConfiguration({ feature, section, draft, setDraft, publish, publishing, error, removeDataset, removingDataset = "", uploadDatasets, uploadingDatasets = false }) {
+export default function SectionConfiguration({ feature, section, draft, setDraft, publish, publishing, error, removeDataset, removingDataset = "", removeReference, removingReference = "", removeRubric, removingRubric = "", uploadDatasets, uploadingDatasets = false }) {
   if (feature === "Data") {
     const current = datasetNames(section);
     const selectedDatasets = draft.datasets || [];
@@ -200,7 +255,7 @@ export default function SectionConfiguration({ feature, section, draft, setDraft
       </label>
       <div className="program-hands-files">
         <div><h4>Hands On files</h4><span>{availableReferences.length}</span></div>
-        {availableReferences.length ? <ul className="program-hands-selection-list">{availableReferences.map(({ name, file }) => <li key={name}><div><strong title={name}>{name}</strong><span>{file ? `${(file.size / 1024 / 1024).toFixed(2)} MB` : "Available"}</span></div>{file ? <button type="button" onClick={() => setDraft((value) => ({ ...value, references: value.references.filter((item) => item !== file) }))}>Remove</button> : null}</li>)}</ul> : <p>No Hands On files uploaded.</p>}
+        {availableReferences.length ? <ul className="program-hands-selection-list">{availableReferences.map(({ name, file }) => <li key={name}><div><strong title={name}>{name}</strong><span>{file ? `${(file.size / 1024 / 1024).toFixed(2)} MB` : "Available"}</span></div><button type="button" disabled={!file && Boolean(removingReference)} onClick={() => file ? setDraft((value) => ({ ...value, references: value.references.filter((item) => item !== file) })) : void removeReference(name)}>{!file && removingReference === name ? "Deleting…" : file ? "Remove" : "Delete"}</button></li>)}</ul> : <p>No Hands On files uploaded.</p>}
       </div>
       {error ? <div className="program-configuration-error" role="alert">{error}</div> : null}
       <footer className="program-hands-note"><span aria-hidden="true">i</span><p>Each rubric can be linked to one of the available Hands On files from <strong>Eval Parameters</strong>.</p></footer>
@@ -233,8 +288,7 @@ export default function SectionConfiguration({ feature, section, draft, setDraft
     rubricEditorOpen: true,
   }));
 
-  const deleteRubric = (rubricId) => {
-    if (!window.confirm("Delete this rubric from the current configuration?")) return;
+  const removeDraftRubric = (rubricId) => {
     setDraft((current) => {
       const definitions = (current.rubricDefinitions || []).filter((item) => item.id !== rubricId);
       const active = definitions.find((item) => item.id === current.activeRubricId) || definitions.at(-1) || null;
@@ -247,6 +301,18 @@ export default function SectionConfiguration({ feature, section, draft, setDraft
         rubricEditorOpen: false,
       };
     });
+  };
+
+  const deleteRubric = (definition) => {
+    if (!window.confirm(`Delete rubric “${definition.name || "Untitled rubric"}”?`)) return;
+    const stored = (section?.rubric?.rubric_library || []).some(
+      (item) => item?.id === definition.id
+    );
+    if (stored) {
+      void removeRubric(definition.id, definition.name);
+      return;
+    }
+    removeDraftRubric(definition.id);
   };
 
   const settings = section.settings || {};
@@ -289,7 +355,7 @@ export default function SectionConfiguration({ feature, section, draft, setDraft
               <td>{definition.passPercentage || "—"}%</td>
               <td title={definition.handsOnFile || "Not selected"}>{definition.handsOnFile || "Not selected"}</td>
               <td title={definition.dataset || "None"}>{definition.dataset || "None"}</td>
-              <td><div className="program-rubric-row-actions"><button type="button" onClick={() => editRubric(definition)}>View</button><button type="button" onClick={() => deleteRubric(definition.id)}>Delete</button></div></td>
+              <td><div className="program-rubric-row-actions"><button type="button" disabled={Boolean(removingRubric)} onClick={() => editRubric(definition)}>View</button><button type="button" disabled={Boolean(removingRubric)} onClick={() => deleteRubric(definition)}><span>Delete</span>{removingRubric === definition.id ? "…" : null}</button></div></td>
             </tr>) : <tr><td colSpan="5"><div className="program-rubric-empty">No rubric created. Select New Rubric to begin.</div></td></tr>}</tbody>
           </table>
         </div>

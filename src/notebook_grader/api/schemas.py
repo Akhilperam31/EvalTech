@@ -33,3 +33,10 @@ class CandidateSubmissionResult(BaseModel):
 class CandidateSubmissionCheckResponse(BaseModel):
     checked_at: str | None
     results: list[CandidateSubmissionResult]
+
+
+class EvaluationReportExportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    columns: list[str]
+    rows: list[dict[str, str]]

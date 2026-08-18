@@ -321,6 +321,32 @@ def _snippet(code: str, max_lines: int = 35) -> str:
     return f"{kept}\n… ({len(lines) - max_lines} more lines)"
 
 
+def called_functions_in_notebook(notebook) -> list[str]:
+    """Return normalized function/method names called by candidate code cells.
+
+    Rubrics can combine these implementation signals with final-state assertions.
+    The values are derived by the grader after execution, so candidate code cannot
+    forge the audit variable used by hidden tests.
+    """
+    called: set[str] = set()
+    for cell in getattr(notebook, "cells", []) or []:
+        if getattr(cell, "cell_type", None) != "code" and cell.get("cell_type") != "code":
+            continue
+        try:
+            tree = ast.parse(cell_source_text(cell))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            function = node.func
+            if isinstance(function, ast.Name):
+                called.add(function.id.casefold())
+            elif isinstance(function, ast.Attribute):
+                called.add(function.attr.casefold())
+    return sorted(called)
+
+
 def _format_reference_block(
     section: str,
     code: str,
@@ -600,6 +626,11 @@ def __grader_capture_figs():
                     return rows, None, summary_reason
 
                 # All cells executed cleanly — run hidden tests
+                called_functions = called_functions_in_notebook(tb.nb)
+                _inject_ephemeral(
+                    tb,
+                    f"__grader_called_functions__ = {json.dumps(called_functions)}",
+                )
                 for test in hidden_tests:
                     label = test["name"]
                     points = test["points"]

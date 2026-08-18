@@ -1,4 +1,5 @@
 fastapi==0.116.1
+certifi==2026.7.22
 ipykernel==7.3.0
 joblib==1.5.1
 matplotlib==3.10.3
@@ -7,6 +8,7 @@ nbformat==5.10.4
 numpy==2.2.6
 pandas==2.2.3
 Pillow==11.3.0
+python-dotenv==1.2.2
 python-multipart==0.0.20
 PyYAML==6.0.2
 scikit-learn==1.6.1

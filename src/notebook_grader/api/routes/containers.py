@@ -113,6 +113,7 @@ async def configure_container(
             max_candidates=max_candidates,
             worker_count=worker_count,
             folder_url_path=folder_url_path,
+            merge_references=True,
         )
     except ContainerNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Container not found") from exc
@@ -132,6 +133,42 @@ def delete_container_dataset(
 ):
     try:
         return service.delete_dataset(container_id, filename)
+    except ContainerNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Container not found") from exc
+    except ContainerHierarchyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ContainerConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ContainerValidationError, RubricError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/{container_id}/references/{filename}")
+def delete_container_reference(
+    container_id: str,
+    filename: str,
+    service: ContainerService = Depends(get_container_service),
+):
+    try:
+        return service.delete_reference(container_id, filename)
+    except ContainerNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Container not found") from exc
+    except ContainerHierarchyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ContainerConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ContainerValidationError, RubricError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/{container_id}/rubrics/{rubric_id}")
+def delete_container_rubric(
+    container_id: str,
+    rubric_id: str,
+    service: ContainerService = Depends(get_container_service),
+):
+    try:
+        return service.delete_rubric(container_id, rubric_id)
     except ContainerNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Container not found") from exc
     except ContainerHierarchyError as exc:

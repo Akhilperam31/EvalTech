@@ -33,9 +33,13 @@ hidden_tests:
 class RecordingWorker:
     def __init__(self):
         self.calls = []
+        self.target_calls = []
 
     def run(self, *arguments):
         self.calls.append(arguments)
+
+    def run_target(self, *arguments):
+        self.target_calls.append(arguments)
 
 
 @unittest.skipUnless(DEPENDENCIES_AVAILABLE, "API test dependencies are not installed")
@@ -105,6 +109,34 @@ class ContainerApiTests(unittest.TestCase):
     def tearDown(self):
         self.client.close()
         self.temporary_directory.cleanup()
+
+    def test_rubric_yaml_import_validates_and_preserves_editor_values(self):
+        rubric = VALID_RUBRIC.replace(b"points: 10", b"points: 17.5")
+        response = self.client.post(
+            "/api/rubrics/parse",
+            files={"file": ("custom.yml", rubric, "application/x-yaml")},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["filename"], "custom.yml")
+        self.assertEqual(payload["rubric"]["name"], "API rubric")
+        self.assertEqual(payload["rubric"]["hidden_tests"][0]["points"], 17.5)
+
+    def test_rubric_yaml_import_rejects_invalid_content_and_extension(self):
+        invalid = self.client.post(
+            "/api/rubrics/parse",
+            files={"file": ("broken.yaml", b"name: Missing tests\n", "application/x-yaml")},
+        )
+        wrong_extension = self.client.post(
+            "/api/rubrics/parse",
+            files={"file": ("rubric.txt", VALID_RUBRIC, "text/plain")},
+        )
+
+        self.assertEqual(invalid.status_code, 400, invalid.text)
+        self.assertIn("hidden_tests", invalid.json()["detail"])
+        self.assertEqual(wrong_extension.status_code, 400, wrong_extension.text)
+        self.assertIn(".yaml or .yml", wrong_extension.json()["detail"])
 
     def _create_root(self, name="Python Assignment"):
         response = self.client.post(
@@ -396,6 +428,170 @@ class ContainerApiTests(unittest.TestCase):
         self.assertEqual(body["rubric"]["filename"], "rubric.yaml")
         self.assertEqual(body["settings"]["max_candidates"], 4)
 
+        merged = self.client.put(
+            f"/api/containers/{draft['id']}/configuration",
+            files=[
+                ("reference", ("solution-three.py", b"answer = 3\n", "text/x-python")),
+            ],
+        )
+        self.assertEqual(merged.status_code, 200, merged.text)
+        self.assertEqual(
+            [item["filename"] for item in merged.json()["references"]],
+            ["solution-one.py", "solution-three.py", "solution-two.py"],
+        )
+
+    def test_rubric_delete_persists_and_last_delete_retains_other_assets(self):
+        draft = self._create_draft("Rubric deletion")
+        rubric = b"""\
+name: First rubric
+hands_on_file: solution-one.py
+pass_percentage: 70
+graph_tests: {enabled: false, max_points: 0}
+hidden_tests:
+  - {name: First, points: 10, expression: "answer == 1"}
+active_rubric_id: rubric-one
+rubric_library:
+  - id: rubric-one
+    name: First rubric
+    hands_on_file: solution-one.py
+    pass_percentage: 70
+    graph_tests: {enabled: false, max_points: 0}
+    hidden_tests:
+      - {name: First, points: 10, expression: "answer == 1"}
+  - id: rubric-two
+    name: Second rubric
+    hands_on_file: solution-two.py
+    pass_percentage: 70
+    graph_tests: {enabled: false, max_points: 0}
+    hidden_tests:
+      - {name: Second, points: 10, expression: "answer == 2"}
+"""
+        configured = self.client.put(
+            f"/api/containers/{draft['id']}/configuration",
+            files=[
+                ("reference", ("solution-one.py", b"answer = 1\n", "text/x-python")),
+                ("reference", ("solution-two.py", b"answer = 2\n", "text/x-python")),
+                ("rubric", ("rubrics.yaml", rubric, "application/yaml")),
+                ("datasets", ("input.csv", b"value\n1\n", "text/csv")),
+            ],
+        )
+        self.assertEqual(configured.status_code, 200, configured.text)
+
+        first_delete = self.client.delete(
+            f"/api/containers/{draft['id']}/rubrics/rubric-one"
+        )
+        self.assertEqual(first_delete.status_code, 200, first_delete.text)
+        self.assertTrue(first_delete.json()["configured"])
+        self.assertEqual(
+            [item["id"] for item in first_delete.json()["rubric"]["rubric_library"]],
+            ["rubric-two"],
+        )
+
+        last_delete = self.client.delete(
+            f"/api/containers/{draft['id']}/rubrics/rubric-two"
+        )
+        self.assertEqual(last_delete.status_code, 200, last_delete.text)
+        cleared = last_delete.json()
+        self.assertFalse(cleared["configured"])
+        self.assertNotIn("rubric", cleared)
+        self.assertEqual(
+            [item["filename"] for item in cleared["references"]],
+            ["solution-one.py", "solution-two.py"],
+        )
+        self.assertEqual(
+            [item["filename"] for item in cleared["datasets"]],
+            ["input.csv"],
+        )
+
+        retained_delete = self.client.delete(
+            f"/api/containers/{draft['id']}/references/solution-one.py"
+        )
+        self.assertEqual(retained_delete.status_code, 200, retained_delete.text)
+        self.assertEqual(
+            [item["filename"] for item in retained_delete.json()["references"]],
+            ["solution-two.py"],
+        )
+        final_retained_delete = self.client.delete(
+            f"/api/containers/{draft['id']}/references/solution-two.py"
+        )
+        self.assertEqual(final_retained_delete.status_code, 200, final_retained_delete.text)
+        self.assertNotIn("references", final_retained_delete.json())
+        self.assertEqual(
+            [item["filename"] for item in final_retained_delete.json()["datasets"]],
+            ["input.csv"],
+        )
+
+        replacement = VALID_RUBRIC.replace(
+            b"name: API rubric\n",
+            b"name: Replacement rubric\nhands_on_file: solution-two.py\n",
+        )
+        restored = self.client.put(
+            f"/api/containers/{draft['id']}/configuration",
+            files=[
+                ("reference", ("solution-two.py", b"answer = 2\n", "text/x-python")),
+                ("rubric", ("replacement.yaml", replacement, "application/yaml")),
+            ],
+        )
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertTrue(restored.json()["configured"])
+        self.assertEqual(restored.json()["reference_filename"], "solution-two.py")
+        self.assertEqual(
+            [item["filename"] for item in restored.json()["references"]],
+            ["solution-two.py"],
+        )
+
+    def test_published_hands_on_files_can_be_deleted_safely(self):
+        draft = self._create_draft("Delete references")
+        configured = self.client.put(
+            f"/api/containers/{draft['id']}/configuration",
+            data={"max_candidates": "3", "worker_count": "1"},
+            files=[
+                ("reference", ("solution-one.py", b"answer = 1\n", "text/x-python")),
+                ("reference", ("solution-two.py", b"answer = 2\n", "text/x-python")),
+                ("rubric", ("rubric.yaml", VALID_RUBRIC, "application/yaml")),
+            ],
+        )
+        self.assertEqual(configured.status_code, 200, configured.text)
+
+        deleted = self.client.delete(
+            f"/api/containers/{draft['id']}/references/solution-two.py"
+        )
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(
+            [item["filename"] for item in deleted.json()["references"]],
+            ["solution-one.py"],
+        )
+        self.assertEqual(deleted.json()["revision"], 2)
+
+        final_file = self.client.delete(
+            f"/api/containers/{draft['id']}/references/solution-one.py"
+        )
+        self.assertEqual(final_file.status_code, 400, final_file.text)
+        self.assertIn("At least one Hands On file is required", final_file.json()["detail"])
+
+    def test_hands_on_file_linked_to_a_rubric_cannot_be_deleted(self):
+        draft = self._create_draft("Linked reference")
+        linked_rubric = VALID_RUBRIC.replace(
+            b"name: API rubric\n",
+            b"name: API rubric\nhands_on_file: solution-two.py\n",
+        )
+        configured = self.client.put(
+            f"/api/containers/{draft['id']}/configuration",
+            data={"max_candidates": "3", "worker_count": "1"},
+            files=[
+                ("reference", ("solution-one.py", b"answer = 1\n", "text/x-python")),
+                ("reference", ("solution-two.py", b"answer = 2\n", "text/x-python")),
+                ("rubric", ("rubric.yaml", linked_rubric, "application/yaml")),
+            ],
+        )
+        self.assertEqual(configured.status_code, 200, configured.text)
+
+        response = self.client.delete(
+            f"/api/containers/{draft['id']}/references/solution-two.py"
+        )
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn('used by rubric "API rubric"', response.json()["detail"])
+
     def test_grading_is_blocked_until_the_container_is_configured(self):
         draft = self._create_draft()
 
@@ -491,6 +687,298 @@ class ContainerApiTests(unittest.TestCase):
         )
         self.assertIsNone(self.jobs.get(job["id"]))
         self.assertIsNotNone(self.containers.get(other["id"]))
+
+    def test_target_link_matches_roster_email_folder_and_enqueues_notebook(self):
+        parent = self._create_root("Target evaluation")
+        child = self._create_subcontainer(parent["id"], "Week One")
+        child = self._configure_container(child["id"], with_dataset=False)
+        roster = self.client.put(
+            f"/api/containers/{parent['id']}/candidates",
+            files={
+                "file": (
+                    "candidates.xlsx",
+                    self._candidate_workbook(
+                        rows=[
+                            ["Akhil Kumar", "HCL001", "akhil@example.com", "Engineering"],
+                            ["Not Submitted", "HCL002", "other@example.com", "Engineering"],
+                        ]
+                    ),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(roster.status_code, 200, roster.text)
+        target = Path(self.temporary_directory.name) / "evaluation-target"
+        candidate_folder = target / "akhil@example.com"
+        candidate_folder.mkdir(parents=True)
+        notebook = (
+            b'{"cells":[{"cell_type":"code","execution_count":null,"id":"answer",'
+            b'"metadata":{},"outputs":[],"source":["answer = 42\\n"]}],'
+            b'"metadata":{"kernelspec":{"display_name":"Python 3","language":"python",'
+            b'"name":"python3"}},"nbformat":4,"nbformat_minor":5}'
+        )
+        (candidate_folder / "submission.ipynb").write_bytes(notebook)
+
+        response = self.client.post(
+            f"/api/containers/{child['id']}/grade/target",
+            data={"target_link": str(target)},
+        )
+
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()["total"], 1)
+        self.assertEqual(len(self.worker.target_calls), 1)
+        self.assertEqual(
+            [
+                (item["candidate"], item["source_name"], item["content"])
+                for item in self.worker.target_calls[0][1]
+            ],
+            [("akhil@example.com.ipynb", "submission.ipynb", notebook)],
+        )
+
+        first_job = response.json()
+        first_report = {
+            "Candidate": "akhil@example.com.ipynb",
+            "Final Verdict": "Passed",
+            "Score": 100,
+            "Maximum": 100,
+            "Percentage": 100,
+        }
+        self.jobs.update(first_job["id"], status="complete", summary=[first_report])
+        second_folder = target / "other@example.com"
+        second_folder.mkdir()
+        (second_folder / "submission.ipynb").write_bytes(notebook)
+
+        second = self.client.post(
+            f"/api/containers/{child['id']}/grade/target",
+            data={"target_link": str(target)},
+        )
+
+        self.assertEqual(second.status_code, 202, second.text)
+        self.assertEqual(len(self.worker.target_calls), 2)
+        self.assertEqual(
+            [
+                (item["candidate"], item["source_name"], item["content"])
+                for item in self.worker.target_calls[1][1]
+            ],
+            [("other@example.com.ipynb", "submission.ipynb", notebook)],
+        )
+        reports = self.client.get(
+            f"/api/containers/{child['id']}/jobs/reports"
+        )
+        self.assertEqual(reports.status_code, 200, reports.text)
+        self.assertEqual(reports.json(), [first_report])
+
+        second_report = {
+            "Candidate": "other@example.com.ipynb",
+            "Final Verdict": "Failed",
+            "Score": 60,
+            "Maximum": 100,
+            "Percentage": 60,
+        }
+        self.jobs.update(second.json()["id"], status="complete", summary=[second_report])
+        repeated = self.client.post(
+            f"/api/containers/{child['id']}/grade/target",
+            data={"target_link": str(target)},
+        )
+        self.assertEqual(repeated.status_code, 202, repeated.text)
+        self.assertEqual(len(self.worker.target_calls), 2)
+
+    def test_candidate_reevaluation_uses_configured_folder_and_only_selected_email(self):
+        parent = self._create_root("Candidate re-evaluation")
+        child = self._create_subcontainer(parent["id"], "Week One")
+        target = Path(self.temporary_directory.name) / "reevaluation-target"
+        notebook = b'{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}'
+        for email in ("akhil@example.com", "other@example.com"):
+            folder = target / email
+            folder.mkdir(parents=True)
+            (folder / "submission.ipynb").write_bytes(notebook)
+        child = self._configure_container(
+            child["id"],
+            with_dataset=False,
+            folder_url_path=str(target),
+        )
+        roster = self.client.put(
+            f"/api/containers/{parent['id']}/candidates",
+            files={
+                "file": (
+                    "candidates.xlsx",
+                    self._candidate_workbook(rows=[
+                        ["Akhil Kumar", "HCL001", "akhil@example.com", "Engineering"],
+                        ["Other User", "HCL002", "other@example.com", "Operations"],
+                    ]),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(roster.status_code, 200, roster.text)
+
+        endpoint = (
+            f"/api/containers/{child['id']}"
+            "/grade/target/candidate/akhil%40example.com"
+        )
+        first = self.client.post(endpoint)
+
+        self.assertEqual(first.status_code, 202, first.text)
+        self.assertEqual(first.json()["candidate_names"], ["akhil@example.com.ipynb"])
+        self.assertEqual(
+            [item["candidate"] for item in self.worker.target_calls[-1][1]],
+            ["akhil@example.com.ipynb"],
+        )
+        self.jobs.update(
+            first.json()["id"],
+            status="complete",
+            summary=[{"Candidate": "akhil@example.com.ipynb", "Score": 40}],
+        )
+
+        second = self.client.post(endpoint)
+        duplicate = self.client.post(endpoint)
+
+        self.assertEqual(second.status_code, 202, second.text)
+        self.assertNotEqual(second.json()["id"], first.json()["id"])
+        self.assertEqual(len(self.worker.target_calls), 2)
+        self.assertEqual(duplicate.status_code, 409, duplicate.text)
+        self.assertIn("already being evaluated", duplicate.json()["detail"])
+
+    def test_target_link_rejects_missing_or_ambiguous_candidate_notebooks(self):
+        parent = self._create_root("Invalid target")
+        child = self._create_subcontainer(parent["id"], "Week One")
+        child = self._configure_container(child["id"], with_dataset=False)
+        self.client.put(
+            f"/api/containers/{parent['id']}/candidates",
+            files={
+                "file": (
+                    "candidates.xlsx",
+                    self._candidate_workbook(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        target = Path(self.temporary_directory.name) / "invalid-target"
+        folder = target / "akhil@example.com"
+        folder.mkdir(parents=True)
+
+        response = self.client.post(
+            f"/api/containers/{child['id']}/grade/target",
+            data={"target_link": str(target)},
+        )
+
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("does not contain an .ipynb file", response.json()["detail"])
+        self.assertEqual(self.worker.target_calls, [])
+
+        notebook = b'{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}'
+        (folder / "akhil@example.com_reference.ipynb").write_bytes(notebook)
+        (folder / "unrelated.ipynb").write_bytes(notebook)
+        extra = self.client.post(
+            f"/api/containers/{child['id']}/grade/target",
+            data={"target_link": str(target)},
+        )
+        self.assertEqual(extra.status_code, 400, extra.text)
+        self.assertIn("not linked to the configured rubric", extra.json()["detail"])
+        self.assertIn("unrelated.ipynb", extra.json()["detail"])
+        self.assertEqual(self.worker.target_calls, [])
+
+    def test_target_link_matches_each_rubric_to_its_hands_on_filename(self):
+        parent = self._create_root("Multiple target rubrics")
+        child = self._create_subcontainer(parent["id"], "Week Two")
+        rubric = b"""\
+name: First rubric
+hands_on_file: regression.py
+pass_percentage: 70
+graph_tests: {enabled: false, max_points: 0}
+hidden_tests:
+  - {name: First answer, points: 10, expression: "answer == 42"}
+rubric_library:
+  - id: regression-rubric
+    name: Regression rubric
+    hands_on_file: regression.py
+    pass_percentage: 70
+    graph_tests: {enabled: false, max_points: 0}
+    hidden_tests:
+      - {name: Regression answer, points: 10, expression: "answer == 42"}
+  - id: classification-rubric
+    name: Classification rubric
+    hands_on_file: classification.py
+    pass_percentage: 80
+    graph_tests: {enabled: false, max_points: 0}
+    hidden_tests:
+      - {name: Classification answer, points: 10, expression: "answer == 7"}
+"""
+        configured = self.client.put(
+            f"/api/containers/{child['id']}/configuration",
+            data={"max_candidates": "3", "worker_count": "1"},
+            files=[
+                ("reference", ("regression.py", b"answer = 42\n", "text/x-python")),
+                ("reference", ("classification.py", b"answer = 7\n", "text/x-python")),
+                ("rubric", ("rubrics.yaml", rubric, "application/yaml")),
+            ],
+        )
+        self.assertEqual(configured.status_code, 200, configured.text)
+        roster = self.client.put(
+            f"/api/containers/{parent['id']}/candidates",
+            files={
+                "file": (
+                    "candidates.xlsx",
+                    self._candidate_workbook(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        self.assertEqual(roster.status_code, 200, roster.text)
+        notebook = (
+            b'{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}'
+        )
+        target = Path(self.temporary_directory.name) / "multiple-rubric-target"
+        folder = target / "akhil@example.com"
+        folder.mkdir(parents=True)
+        (folder / "akhil@example.com_regression.ipynb").write_bytes(notebook)
+        (folder / "akhil@example.com_classification.ipynb").write_bytes(notebook)
+        (folder / "unrelated.ipynb").write_bytes(notebook)
+
+        unexpected = self.client.post(
+            f"/api/containers/{child['id']}/grade/target",
+            data={"target_link": str(target)},
+        )
+
+        self.assertEqual(unexpected.status_code, 400, unexpected.text)
+        self.assertIn("no configured rubric", unexpected.json()["detail"])
+        self.assertIn("unrelated.ipynb", unexpected.json()["detail"])
+        (folder / "unrelated.ipynb").unlink()
+
+        response = self.client.post(
+            f"/api/containers/{child['id']}/grade/target",
+            data={"target_link": str(target)},
+        )
+
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()["total"], 2)
+        assignments = self.worker.target_calls[-1][1]
+        self.assertEqual(
+            [item["source_name"] for item in assignments],
+            [
+                "akhil@example.com_regression.ipynb",
+                "akhil@example.com_classification.ipynb",
+            ],
+        )
+        self.assertEqual(
+            [item["rubric"]["name"] for item in assignments],
+            ["Regression rubric", "Classification rubric"],
+        )
+        self.assertEqual(
+            [item["reference"][0] for item in assignments],
+            ["regression.py", "classification.py"],
+        )
+
+        (folder / "akhil@example.com_classification.ipynb").unlink()
+        missing = self.client.post(
+            f"/api/containers/{child['id']}/grade/target",
+            data={"target_link": str(target)},
+        )
+        self.assertEqual(missing.status_code, 400, missing.text)
+        self.assertIn(
+            "akhil@example.com_classification.ipynb",
+            missing.json()["detail"],
+        )
 
     def test_invalid_artifacts_and_unknown_container_are_rejected(self):
         draft = self._create_draft("Malformed Reference")
@@ -1000,6 +1488,41 @@ class ContainerApiTests(unittest.TestCase):
             sheet = workbook.read("xl/worksheets/sheet1.xml").decode("utf-8")
         for value in ("Submitted", "Updated On", "akhil@example.com", "Yes", "riya@example.com", "No"):
             self.assertIn(f">{value}<", sheet)
+
+    def test_evaluation_report_download_uses_only_selected_column_order(self):
+        parent = self._create_root("Apex")
+        child = self._create_subcontainer(parent["id"], "Week 1")
+        endpoint = (
+            f"/api/containers/{parent['id']}/subcontainers/{child['id']}"
+            "/evaluation-report/download"
+        )
+
+        downloaded = self.client.post(
+            endpoint,
+            json={
+                "columns": ["comments", "name", "email_content"],
+                "rows": [{
+                    "name": "Akhil",
+                    "comments": "Review the failed tests",
+                    "email_content": "Subject: Evaluation feedback",
+                }],
+            },
+        )
+
+        self.assertEqual(downloaded.status_code, 200, downloaded.text)
+        self.assertIn("evaluation-report.xlsx", downloaded.headers["content-disposition"])
+        with ZipFile(BytesIO(downloaded.content)) as workbook:
+            sheet = workbook.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        self.assertLess(sheet.index(">Comments<"), sheet.index(">Name<"))
+        self.assertLess(sheet.index(">Name<"), sheet.index(">Email<"))
+        self.assertNotIn(">Employee ID<", sheet)
+        self.assertIn(">Review the failed tests<", sheet)
+
+        invalid = self.client.post(
+            endpoint,
+            json={"columns": ["name", "name"], "rows": []},
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.text)
 
     def test_active_dataset_delete_publishes_an_immutable_revision(self):
         configured = self._create_container("Dataset deletion", with_dataset=True)

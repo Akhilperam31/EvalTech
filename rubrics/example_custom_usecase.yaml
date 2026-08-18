@@ -1,36 +1,27 @@
-# Copy this file and rewrite the expressions for any other notebook assignment.
-# Each expression is evaluated inside the candidate kernel after the notebook runs.
-# It must return a boolean. Use the same variable names the candidate notebook creates.
-
+# Copy this template and replace the expressions with checks for your assignment.
 name: Custom Notebook Use Case
 description: Replace these checks with assertions for your own assignment.
 pass_percentage: 70
 timeout_seconds: 120
 
 graph_tests:
-  # Set enabled: false when the assignment has no plots.
-  # Hidden-test points are then auto-scaled so the total is still 100.
   enabled: false
   max_points: 0
   pass_threshold: 0.45
 
 hidden_tests:
   - name: Required dataframe exists
-    points: 10
+    points: 20
     expression: "df is not None and hasattr(df, 'shape')"
-
   - name: Expected row count
-    points: 10
+    points: 20
     expression: "len(df) > 0"
-
   - name: Model trained
     points: 20
     expression: "hasattr(model, 'predict')"
-
   - name: Predictions available
     points: 20
     expression: "len(y_pred) == len(y_test)"
-
   - name: Metric computed
     points: 20
     expression: "float(r2) == float(r2)"
