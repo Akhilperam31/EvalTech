@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: pip install ".[test]"
+      - name: Compile Python
+        run: python -m compileall -q src tests
+      - name: Run tests
+        run: python -m unittest discover -s tests -p "test_*.py"
+      - name: Check JavaScript syntax
+        run: |
+          node --check frontend/app.js
+          node --check frontend/modules/api-client.js
+          node --check frontend/modules/csv-export.js
+          node --check frontend/modules/html.js
+          node --check frontend/modules/icons.js
+          node --check frontend/modules/results-view.js

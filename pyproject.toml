@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "notebook-grader"
+version = "1.0.0"
+description = "Modular notebook grading service"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.116.1",
+  "ipykernel==7.3.0",
+  "joblib==1.5.1",
+  "matplotlib==3.10.3",
+  "nbclient==0.11.0",
+  "nbformat==5.10.4",
+  "numpy==2.2.6",
+  "pandas==2.2.3",
+  "Pillow==11.3.0",
+  "python-multipart==0.0.20",
+  "PyYAML==6.0.2",
+  "scikit-learn==1.6.1",
+  "seaborn==0.13.2",
+  "testbook==0.4.2",
+  "uvicorn==0.35.0",
+]
+
+[project.optional-dependencies]
+test = [
+  "httpx==0.28.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

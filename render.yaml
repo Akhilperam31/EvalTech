@@ -7,8 +7,8 @@ services:
     runtime: python
     plan: starter
     rootDir: .
-    buildCommand: pip install -r requirements.txt && python -m ipykernel install --user --name python3
-    startCommand: uvicorn grader.api:app --host 0.0.0.0 --port $PORT
+    buildCommand: pip install . && python -m ipykernel install --user --name python3
+    startCommand: uvicorn --app-dir src notebook_grader.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
